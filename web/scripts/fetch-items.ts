@@ -19,6 +19,7 @@ const args = parseArgs()
 const FROM = parseInt(args.from as string) || 1
 const MAX = parseInt(args.max as string) || 3000
 const CONCURRENCY = 5
+const REQUEST_TIMEOUT_MS = 15000
 
 const ids = Array.from({ length: MAX - FROM + 1 }, (_, i) => FROM + i)
 const startedAt = Date.now()
@@ -27,34 +28,46 @@ console.log(
   `📋 拉取 PokeAPI 道具 ID ${FROM}~${MAX}，共 ${ids.length} 个（并发 ${CONCURRENCY}）`,
 )
 console.log(`   输出: ${OUT_FILE}`)
+console.log(`   请求超时: ${REQUEST_TIMEOUT_MS / 1000}s，失败自动重试`)
 
 let done = 0
 let notFound = 0
 let failed = 0
 async function fetchItem(itemId: number) {
-  return fetchWithRetry(`https://pokeapi.co/api/v2/item/${itemId}`)
+  return fetchWithRetry(
+    `https://pokeapi.co/api/v2/item/${itemId}`,
+    {},
+    3,
+    REQUEST_TIMEOUT_MS,
+  )
 }
 
 const results = (
-  await runBatch(ids, CONCURRENCY, id =>
-    fetchItem(id)
+  await runBatch(ids, CONCURRENCY, id => {
+    const itemStartedAt = Date.now()
+    let status = '✓'
+    return fetchItem(id)
       .then(data => {
-        if (!data) notFound++
+        if (!data) {
+          notFound++
+          status = '未找到'
+        }
         return data
       })
       .catch(e => {
         failed++
+        status = '✗'
         console.warn(`⚠️ 道具 ${id} 拉取失败: ${(e as Error).message}`)
         return null
       })
       .finally(() => {
         done++
-        if (done % 50 === 0 || done === ids.length) {
-          const pct = ((done / ids.length) * 100).toFixed(1)
-          console.log(`  ${done}/${ids.length} (${pct}%) - ${elapsed()}s`)
-        }
-      }),
-  )
+        const pct = ((done / ids.length) * 100).toFixed(1)
+        console.log(
+          `  [${done}/${ids.length} ${pct}%] ${status} 道具 ${id} (${Date.now() - itemStartedAt}ms)`,
+        )
+      })
+  })
 ).filter(Boolean)
 
 writeJson(OUT_FILE, results)
