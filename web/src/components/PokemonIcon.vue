@@ -11,6 +11,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import type { CSSProperties } from 'vue'
+import { pokemonTmpIconUrls } from '../utils/iconFallback'
 
 const FALLBACK = import.meta.env.BASE_URL + 'img/fallback-pokemon.png'
 
@@ -29,17 +30,34 @@ const props = defineProps({
   size: { type: Number, default: 128 },
 })
 
-const currentSrc = ref(adaptIconUrl(props.src, props.size) || FALLBACK)
+const candidates = ref<string[]>([])
+const currentIndex = ref(0)
+const currentSrc = computed(() => candidates.value[currentIndex.value] || FALLBACK)
 
-watch(() => props.src, (v) => {
-  currentSrc.value = adaptIconUrl(v, props.size) || FALLBACK
+function buildCandidates() {
+  const list: string[] = []
+  const add = (url: string) => {
+    if (!url) return
+    const adapted = adaptIconUrl(url, props.size)
+    if (!list.includes(adapted)) list.push(adapted)
+    for (const tmp of pokemonTmpIconUrls(url)) {
+      if (!list.includes(tmp)) list.push(tmp)
+    }
+  }
+  add(props.src)
+  add(props.fallbackSrc)
+  if (!list.includes(FALLBACK)) list.push(FALLBACK)
+  candidates.value = list
+  currentIndex.value = 0
+}
+
+watch(() => [props.src, props.fallbackSrc, props.size] as const, buildCandidates, {
+  immediate: true,
 })
 
 function onError() {
-  if (currentSrc.value !== props.fallbackSrc && props.fallbackSrc) {
-    currentSrc.value = adaptIconUrl(props.fallbackSrc, props.size)
-  } else if (currentSrc.value !== FALLBACK) {
-    currentSrc.value = FALLBACK
+  if (currentIndex.value < candidates.value.length - 1) {
+    currentIndex.value++
   }
 }
 
