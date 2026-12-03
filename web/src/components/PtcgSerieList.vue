@@ -1,7 +1,7 @@
 <template>
   <div class="ptcg-list-grid">
     <div v-for="s in series" :key="s.id" class="ptcg-list-card" @click="$emit('select', s)">
-      <img v-if="s.logo" :src="s.logo" :alt="s.name" class="ptcg-list-logo" loading="lazy" />
+      <img v-if="s.logo" :src="s.logo" :alt="s.name" class="ptcg-list-logo" loading="lazy" @error="hideBrokenImage" />
       <div v-else class="ptcg-list-logo ptcg-logo-placeholder">{{ s.name }}</div>
       <div class="ptcg-list-name">{{ s.name }}</div>
     </div>
@@ -9,8 +9,11 @@
 </template>
 
 <script setup lang="ts">
-defineProps<{ series: { id: string; name: string; logo?: string }[] }>()
-defineEmits<{ select: [serie: { id: string; name: string }] }>()
+import type { PtcgSerie } from '../ptcg/api'
+import { hideBrokenImage } from '../utils/image'
+
+defineProps<{ series: PtcgSerie[] }>()
+defineEmits<{ select: [serie: PtcgSerie] }>()
 </script>
 
 <style scoped>

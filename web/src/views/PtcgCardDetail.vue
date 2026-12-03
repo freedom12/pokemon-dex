@@ -103,7 +103,7 @@
           <div class="ptcg-footer-grid">
             <div v-if="card.set" class="ptcg-info-row">
               <span class="lbl">卡包</span>
-              <img v-if="card.set.images?.symbol" :src="card.set.images.symbol" class="ptcg-set-symbol" />
+              <img v-if="card.set.images?.symbol" :src="card.set.images.symbol" class="ptcg-set-symbol" @error="hideBrokenImage" />
               {{ card.set.name }} · #{{ card.number }}
             </div>
             <div v-if="card.rarity" class="ptcg-info-row">
@@ -133,7 +133,8 @@
       <div class="ptcg-price-grid">
         <template v-if="card.tcgplayer">
           <div class="ptcg-price-source">
-            <a :href="card.tcgplayer.url" target="_blank" rel="noopener">TCGPlayer (USD)</a>
+            <a v-if="card.tcgplayer.url" :href="card.tcgplayer.url" target="_blank" rel="noopener">TCGPlayer (USD)</a>
+            <span v-else>TCGPlayer (USD)</span>
           </div>
           <div v-for="(prices, variant) in card.tcgplayer.prices" :key="variant" class="ptcg-price-row">
             <div class="ptcg-price-item" style="min-width:80px">
@@ -159,7 +160,8 @@
         </template>
         <template v-if="card.cardmarket">
           <div class="ptcg-price-source">
-            <a :href="card.cardmarket.url" target="_blank" rel="noopener">Cardmarket (EUR)</a>
+            <a v-if="card.cardmarket.url" :href="card.cardmarket.url" target="_blank" rel="noopener">Cardmarket (EUR)</a>
+            <span v-else>Cardmarket (EUR)</span>
           </div>
           <div class="ptcg-price-row">
             <div v-if="card.cardmarket.prices.averageSellPrice" class="ptcg-price-item">
@@ -203,6 +205,7 @@ import CollapseSection from '../components/CollapseSection.vue'
 import RarityIcon from '../components/RarityIcon.vue'
 import PokemonIcon from '../components/PokemonIcon.vue'
 import { fetchCard, type PtcgCard } from '../ptcg/api'
+import { hideBrokenImage } from '../utils/image'
 import { getPokemon } from '../data'
 import type { Pokemon } from '../types'
 

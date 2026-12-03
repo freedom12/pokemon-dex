@@ -2,24 +2,24 @@
   <!-- 主要 sets -->
   <div v-if="mainSets.length" class="ptcg-list-grid">
     <div v-for="s in mainSets" :key="s.id" class="ptcg-list-card" @click="$emit('select', s)">
-      <img v-if="s.images?.logo" :src="s.images.logo" :alt="s.name" class="ptcg-list-logo" loading="lazy" />
+      <img v-if="s.images?.logo" :src="s.images.logo" :alt="s.name" class="ptcg-list-logo" loading="lazy" @error="hideBrokenImage" />
       <div v-else class="ptcg-list-logo ptcg-logo-placeholder">{{ s.name }}</div>
       <div class="ptcg-list-name">{{ s.name }}</div>
       <div class="ptcg-list-count">{{ s.total }} 张</div>
-      <img v-if="s.images?.symbol" :src="s.images.symbol" class="ptcg-set-symbol" />
+      <img v-if="s.images?.symbol" :src="s.images.symbol" class="ptcg-set-symbol" @error="hideBrokenImage" />
     </div>
   </div>
 
   <!-- 附属 sets (Promo / Trainer / Energy) -->
   <template v-if="subSets.length">
-    <hr class="ptcg-divider" />
+    <hr v-if="mainSets.length" class="ptcg-divider" />
     <div class="ptcg-list-grid">
       <div v-for="s in subSets" :key="s.id" class="ptcg-list-card" @click="$emit('select', s)">
-        <img v-if="s.images?.logo" :src="s.images.logo" :alt="s.name" class="ptcg-list-logo" loading="lazy" />
+        <img v-if="s.images?.logo" :src="s.images.logo" :alt="s.name" class="ptcg-list-logo" loading="lazy" @error="hideBrokenImage" />
         <div v-else class="ptcg-list-logo ptcg-logo-placeholder">{{ s.name }}</div>
         <div class="ptcg-list-name">{{ s.name }}</div>
         <div class="ptcg-list-count">{{ s.total }} 张</div>
-        <img v-if="s.images?.symbol" :src="s.images.symbol" class="ptcg-set-symbol" />
+        <img v-if="s.images?.symbol" :src="s.images.symbol" class="ptcg-set-symbol" @error="hideBrokenImage" />
       </div>
     </div>
   </template>
@@ -29,6 +29,7 @@
 import { computed } from 'vue'
 import type { PtcgSet } from '../ptcg/api'
 import { MAIN_SERIES_SUB_PATTERNS } from '../constants/ptcg'
+import { hideBrokenImage } from '../utils/image'
 
 const props = defineProps<{ sets: PtcgSet[] }>()
 defineEmits<{ select: [set: PtcgSet] }>()

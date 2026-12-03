@@ -5,7 +5,7 @@
     <router-link v-for="card in paged" :key="card.id" :to="`/ptcg/card/${card.id}`" class="ptcg-card">
       <img
         v-if="card.images?.small" :src="card.images.small"
-        :alt="card.name" class="ptcg-card-img" loading="lazy"
+        :alt="card.name" class="ptcg-card-img" loading="lazy" @error="hideBrokenImage"
       />
       <div v-else class="ptcg-card-placeholder">{{ card.name }}</div>
       <div class="ptcg-card-name">{{ card.name }}</div>
@@ -19,6 +19,7 @@
 import { ref, computed, watch } from 'vue'
 import Pagination from './Pagination.vue'
 import type { PtcgCardBrief } from '../ptcg/api'
+import { hideBrokenImage } from '../utils/image'
 
 const props = defineProps<{ cards: PtcgCardBrief[] }>()
 

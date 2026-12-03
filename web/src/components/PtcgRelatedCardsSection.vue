@@ -11,7 +11,7 @@
       >
         <img
           v-if="card.images?.small" :src="card.images.small"
-          :alt="card.name" class="ptcg-related-img" loading="lazy"
+          :alt="card.name" class="ptcg-related-img" loading="lazy" @error="hideBrokenImage"
         />
         <div v-else class="ptcg-related-img ptcg-related-placeholder">{{ card.name }}</div>
         <div class="ptcg-related-name">{{ card.name }}</div>
@@ -27,6 +27,7 @@
 import { ref, computed, watch } from 'vue'
 import CollapseSection from './CollapseSection.vue'
 import { fetchCardsByPokedex, type PtcgCardBrief } from '../ptcg/api'
+import { hideBrokenImage } from '../utils/image'
 
 const props = defineProps<{ dexNum: number }>()
 
