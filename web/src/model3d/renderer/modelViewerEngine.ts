@@ -70,7 +70,7 @@ export class ModelViewerEngine {
   private readonly defaults: DefaultTextures
   private readonly resizeObserver: ResizeObserver
   private readonly shaderCache = new Map<string, PreparedShader>()
-  private readonly clock = new THREE.Clock()
+  private readonly timer = new THREE.Timer()
 
   private readonly tmpM = new THREE.Matrix4()
   private readonly tmpVP = new THREE.Matrix4()
@@ -167,6 +167,7 @@ export class ModelViewerEngine {
     })
 
     this.applyLightingSettings(this.lightingSettings)
+    this.timer.connect(document)
 
     const parent = canvas.parentElement ?? canvas
     this.resizeObserver = new ResizeObserver(() => this.resize())
@@ -671,9 +672,10 @@ export class ModelViewerEngine {
   }
 
   private startLoop(): void {
-    const tick = () => {
+    const tick = (timestamp: number) => {
       if (this.disposed) return
-      const dt = Math.min(this.clock.getDelta(), 0.1)
+      this.timer.update(timestamp)
+      const dt = Math.min(this.timer.getDelta(), 0.1)
       this.lightState.time += dt
       if (this.current) {
         this.current.anim.update(dt)
@@ -693,6 +695,7 @@ export class ModelViewerEngine {
     this.loadToken++
     this.activeAbort?.abort()
     cancelAnimationFrame(this.rafId)
+    this.timer.dispose()
     this.resizeObserver.disconnect()
     this.clearModel()
     this.controls.dispose()
