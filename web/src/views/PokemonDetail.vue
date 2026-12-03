@@ -26,7 +26,7 @@
               :class="{ active: mediaMode === 'model' }"
               @click="mediaMode = 'model'"
             >
-              3D 模型
+              模型
             </button>
           </div>
         </div>
