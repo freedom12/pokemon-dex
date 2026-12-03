@@ -1,0 +1,610 @@
+<template>
+  <div class="model-viewer">
+    <canvas ref="canvasRef" class="model-canvas"></canvas>
+
+    <!-- 加载状态 -->
+    <div v-if="loading" class="model-overlay">
+      <div class="model-spinner"></div>
+      <div class="model-status-text">正在加载 3D 模型...</div>
+    </div>
+
+    <!-- 错误状态 -->
+    <div v-else-if="loadError" class="model-overlay model-error">
+      <div class="model-status-text">{{ loadError }}</div>
+      <button type="button" class="model-retry-btn" @click="reload">重试</button>
+    </div>
+
+    <!-- 左上角异色切换 -->
+    <div v-if="hasShiny && !loadError" class="model-top-left-bar">
+      <button
+        type="button"
+        class="model-shiny-btn"
+        :class="{ active: shiny }"
+        title="切换普通/异色模型"
+        @click="emit('update:shiny', !shiny)"
+      >
+        ★ 异色
+      </button>
+    </div>
+
+    <!-- 右上角状态/工具按钮 -->
+    <div v-if="!loadError" class="model-top-bar">
+      <button
+        type="button"
+        class="model-icon-btn"
+        :class="{ active: autoRotate }"
+        title="自动旋转"
+        @click="toggleAutoRotate"
+      >
+        ↻
+      </button>
+      <button type="button" class="model-icon-btn" title="重置视角" @click="resetCamera">⌖</button>
+      <button
+        type="button"
+        class="model-icon-btn"
+        :class="{ active: showGrid }"
+        title="显示地面网格"
+        @click="toggleGrid"
+      >
+        #
+      </button>
+      <button
+        type="button"
+        class="model-icon-btn"
+        :class="{ active: showSettings }"
+        title="更多设置"
+        @click="showSettings = !showSettings"
+      >
+        ⚙
+      </button>
+    </div>
+
+    <!-- 展开的更多设置浮层 -->
+    <div v-if="showSettings && !loadError" class="model-settings-pop">
+      <div class="setting-row">
+        <label>速度</label>
+        <input
+          v-model.number="speed"
+          type="range"
+          min="0.25"
+          max="2"
+          step="0.05"
+          @input="onSpeedChange"
+        />
+        <span class="setting-val">{{ speed.toFixed(2) }}×</span>
+      </div>
+
+      <template v-for="expr in expressions" :key="expr.layerIndex">
+        <div class="setting-row">
+          <label :title="expr.label">{{ expr.label }}</label>
+          <input
+            type="range"
+            min="-1"
+            :max="expr.steps.length - 1"
+            step="1"
+            :value="exprValues[expr.layerIndex] ?? -1"
+            @input="onExprInput(expr, $event)"
+          />
+          <span class="setting-val">{{
+            (exprValues[expr.layerIndex] ?? -1) < 0 ? '关' : exprValues[expr.layerIndex]
+          }}</span>
+        </div>
+      </template>
+
+      <div class="setting-row">
+        <label>光照强度</label>
+        <input
+          v-model.number="lightCoef"
+          type="range"
+          min="0"
+          max="1"
+          step="0.05"
+          @input="onLightChange"
+        />
+        <span class="setting-val">{{ lightCoef.toFixed(2) }}</span>
+      </div>
+
+      <div class="setting-checks">
+        <label class="setting-check">
+          <input v-model="followCamera" type="checkbox" @change="onLightChange" />
+          <span>光源跟随视角</span>
+        </label>
+        <label class="setting-check">
+          <input v-model="showSkeleton" type="checkbox" @change="onSkeletonChange" />
+          <span>显示骨骼</span>
+        </label>
+      </div>
+
+      <div class="setting-footer">
+        <span v-if="modelInfo" class="setting-meta">
+          {{ modelInfo.tris.toLocaleString() }} 三角面
+        </span>
+        <button type="button" class="setting-shot-btn" @click="takeScreenshot">保存截图</button>
+      </div>
+    </div>
+
+    <!-- 底部动作控制条 -->
+    <div v-if="modelInfo && !loading && !loadError" class="model-bottom-bar">
+      <button
+        type="button"
+        class="model-ctrl-btn"
+        :title="playing ? '暂停动画' : '播放动画'"
+        @click="togglePlaying"
+      >
+        {{ playing ? '⏸' : '▶' }}
+      </button>
+      <select
+        v-if="animations.length"
+        :value="selectedClip"
+        class="model-anim-select"
+        aria-label="选择动作"
+        @change="onClipChange"
+      >
+        <option v-for="a in animations" :key="a.index" :value="a.index">
+          {{ a.name }} ({{ a.duration.toFixed(1) }}s{{ a.loop ? ' ↻' : '' }})
+        </option>
+        <option :value="-1">绑定姿势 (Bind Pose)</option>
+      </select>
+      <span v-else class="model-no-anim">静态模型</span>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import {
+  ModelViewerEngine,
+  type AnimationItemInfo,
+  type ExpressionChannelInfo,
+  type LoadedModelInfo,
+} from '../model3d'
+
+const props = defineProps<{
+  modelName: string
+  hasShiny?: boolean
+  shiny?: boolean
+}>()
+
+const emit = defineEmits<{
+  'update:shiny': [value: boolean]
+}>()
+
+const canvasRef = ref<HTMLCanvasElement | null>(null)
+const loading = ref(false)
+const loadError = ref('')
+const modelInfo = ref<LoadedModelInfo | null>(null)
+const animations = ref<AnimationItemInfo[]>([])
+const expressions = ref<ExpressionChannelInfo[]>([])
+const exprValues = reactive<Record<number, number>>({})
+
+const selectedClip = ref(-1)
+const playing = ref(true)
+const speed = ref(1)
+const autoRotate = ref(false)
+const showGrid = ref(false)
+const showSkeleton = ref(false)
+const showSettings = ref(false)
+const lightCoef = ref(0.6)
+const followCamera = ref(true)
+
+let engine: ModelViewerEngine | null = null
+
+async function loadCurrentModel(name: string) {
+  if (!engine || !name) return
+  loading.value = true
+  loadError.value = ''
+  try {
+    const info = await engine.loadModel(name)
+    if (!info) return // superseded by newer load or disposed
+    modelInfo.value = info
+    animations.value = info.animations
+    expressions.value = info.expressions
+    for (const key of Object.keys(exprValues)) delete exprValues[Number(key)]
+    for (const ch of info.expressions) exprValues[ch.layerIndex] = -1
+    selectedClip.value = info.defaultClipIndex
+    playing.value = true
+    engine.setPlaying(true)
+    engine.setSpeed(speed.value)
+  } catch (err) {
+    loadError.value = err instanceof Error ? `模型加载失败：${err.message}` : '模型加载失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+function reload() {
+  if (props.modelName) loadCurrentModel(props.modelName)
+}
+
+function togglePlaying() {
+  playing.value = !playing.value
+  engine?.setPlaying(playing.value)
+}
+
+function onClipChange(e: Event) {
+  const val = Number((e.target as HTMLSelectElement).value)
+  selectedClip.value = val
+  engine?.playClip(val)
+}
+
+function onSpeedChange() {
+  engine?.setSpeed(speed.value)
+}
+
+function onExprInput(expr: ExpressionChannelInfo, e: Event) {
+  const k = Number((e.target as HTMLInputElement).value)
+  exprValues[expr.layerIndex] = k
+  engine?.setExpression(expr.layerIndex, expr.clipIndex, k < 0 ? null : expr.steps[k])
+}
+
+function toggleAutoRotate() {
+  autoRotate.value = !autoRotate.value
+  engine?.setAutoRotate(autoRotate.value)
+}
+
+function toggleGrid() {
+  showGrid.value = !showGrid.value
+  engine?.setShowGrid(showGrid.value)
+}
+
+function resetCamera() {
+  engine?.frameModel()
+}
+
+function onSkeletonChange() {
+  engine?.setShowSkeleton(showSkeleton.value)
+}
+
+function onLightChange() {
+  engine?.applyLightingSettings({
+    coefficient: lightCoef.value,
+    followCamera: followCamera.value,
+  })
+}
+
+function takeScreenshot() {
+  if (!engine) return
+  const a = document.createElement('a')
+  a.download = `${props.modelName || 'pokemon'}.png`
+  a.href = engine.captureScreenshotDataUrl()
+  a.click()
+}
+
+onMounted(() => {
+  if (!canvasRef.value) return
+  try {
+    engine = new ModelViewerEngine(canvasRef.value, {
+      backgroundColor: '#192338',
+      showGrid: showGrid.value,
+      autoRotate: autoRotate.value,
+      lighting: {
+        coefficient: lightCoef.value,
+        followCamera: followCamera.value,
+      },
+    })
+  } catch (err) {
+    loadError.value = err instanceof Error ? err.message : '无法初始化 WebGL2 渲染器'
+    return
+  }
+  if (props.modelName) loadCurrentModel(props.modelName)
+})
+
+watch(
+  () => props.modelName,
+  (name) => {
+    if (name && engine) loadCurrentModel(name)
+  },
+)
+
+onBeforeUnmount(() => {
+  engine?.dispose()
+  engine = null
+})
+</script>
+
+<style scoped>
+.model-viewer {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: #192338;
+  user-select: none;
+}
+
+.model-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.model-canvas:active {
+  cursor: grabbing;
+}
+
+.model-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  background: rgba(20, 27, 45, 0.72);
+  backdrop-filter: blur(4px);
+  z-index: 4;
+  text-align: center;
+}
+
+.model-spinner {
+  width: 30px;
+  height: 30px;
+  border: 3px solid rgba(var(--accent-rgb), 0.25);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: model-spin 0.8s linear infinite;
+}
+
+@keyframes model-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.model-status-text {
+  font-size: 13px;
+  color: var(--text2);
+  max-width: 320px;
+  word-break: break-word;
+}
+
+.model-error .model-status-text {
+  color: #f87171;
+}
+
+.model-retry-btn {
+  padding: 6px 16px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hover);
+  background: var(--card);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s var(--ease-out);
+}
+
+.model-retry-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.model-top-left-bar {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  gap: 6px;
+  z-index: 3;
+}
+
+.model-shiny-btn {
+  height: 30px;
+  padding: 0 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(20, 27, 45, 0.72);
+  backdrop-filter: blur(6px);
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s var(--ease-out);
+}
+
+.model-shiny-btn:hover {
+  color: var(--accent-warm);
+  border-color: var(--accent-warm);
+}
+
+.model-shiny-btn.active {
+  background: rgba(var(--accent-warm-rgb), 0.24);
+  border-color: var(--accent-warm);
+  color: var(--accent-warm);
+}
+
+.model-top-bar {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: flex;
+  gap: 6px;
+  z-index: 3;
+}
+
+.model-icon-btn {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(20, 27, 45, 0.72);
+  backdrop-filter: blur(6px);
+  color: var(--text2);
+  font-size: 14px;
+  cursor: pointer;
+  transition: all 0.2s var(--ease-out);
+}
+
+.model-icon-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.model-icon-btn.active {
+  background: rgba(var(--accent-rgb), 0.25);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.model-settings-pop {
+  position: absolute;
+  top: 48px;
+  right: 10px;
+  width: 224px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: rgba(24, 34, 56, 0.92);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-md);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.setting-row {
+  display: grid;
+  grid-template-columns: 58px 1fr 34px;
+  gap: 6px;
+  align-items: center;
+}
+
+.setting-row label {
+  color: var(--text2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.setting-row input[type='range'] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.setting-val {
+  text-align: right;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.setting-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.setting-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text2);
+  cursor: pointer;
+}
+
+.setting-check input {
+  accent-color: var(--accent);
+}
+
+.setting-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.setting-meta {
+  color: var(--text2);
+  font-size: 11px;
+}
+
+.setting-shot-btn {
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.setting-shot-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.model-bottom-bar {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(20, 27, 45, 0.72);
+  backdrop-filter: blur(8px);
+  z-index: 3;
+}
+
+.model-ctrl-btn {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.2s var(--ease-out);
+}
+
+.model-ctrl-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.model-anim-select {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+}
+
+.model-anim-select:focus {
+  border-color: var(--accent);
+}
+
+.model-no-anim {
+  font-size: 12px;
+  color: var(--text2);
+}
+</style>

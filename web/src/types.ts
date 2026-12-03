@@ -47,6 +47,10 @@ export interface Pokemon {
   appearGames: string[]
   image: string
   imageFemale: string
+  model: string
+  modelShiny: string
+  modelFemale: string
+  modelShinyFemale: string
 }
 
 export interface ZukanDesc {

@@ -11,7 +11,7 @@ import type {
   Pokemon, SoftwareEntry, GameGroup, DexListEntry,
   TypeEntry, MoveEntry, NatureEntry, AbilityEntry,
   ItemEntry, LangEntry, BattleSeason,
-  PokemonDescMap, PokemonDescEntry, BattleUsagePokemonItem, BattleDetailData,
+  PokemonDescEntry, BattleUsagePokemonItem, BattleDetailData,
 } from './types'
 import type { Learnsets } from './composables/usePokemonLookup'
 
@@ -85,6 +85,10 @@ export const getPokemon = async (lang?: string): Promise<Pokemon[]> => {
       ag?: string[]
       i?: string
       if?: string
+      m?: string
+      ms?: string
+      mf?: string
+      msf?: string
     }>
   >('pokemon')
   const typeMap = Object.fromEntries((await getTypes(language)).map((t) => [t.id, t]))
@@ -136,6 +140,10 @@ export const getPokemon = async (lang?: string): Promise<Pokemon[]> => {
       appearGames: rootEntry.ag ?? [],
       image: rootEntry.i ? ZUKAN_IMG_BASE + rootEntry.i + '.png' : '',
       imageFemale: rootEntry.if ? ZUKAN_IMG_BASE + rootEntry.if + '.png' : '',
+      model: rootEntry.m ?? '',
+      modelShiny: rootEntry.ms !== undefined ? rootEntry.ms : (rootEntry.m ? `${rootEntry.m}_rare` : ''),
+      modelFemale: rootEntry.mf ?? '',
+      modelShinyFemale: rootEntry.msf !== undefined ? rootEntry.msf : (rootEntry.mf ? `${rootEntry.mf}_rare` : ''),
     }]
   })
   cache[key] = data

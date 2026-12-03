@@ -171,13 +171,16 @@ const dictRaw = loadJson('dictionary.json')
 const nameRaw = loadJson('pokemonName.json')
 const formRaw = loadJson('pokemonForm.json')
 const pokemonImageRaw = loadJson('pokemonImage.json')
+const pokemonModelRaw = loadJson('pokemonModel.json')
 
-// 构建图片 ID → icon URL 映射
+// 构建图片 ID → icon URL & 模型 ID 映射
 const IMG_BASE = 'https://resource.pokemon-home.com/battledata/img/pokei128/'
 const ZUKAN_IMG_PREFIX = 'https://zukan.pokemon.co.jp/zukan-api/up/images/index/'
 const imageMap: Record<string, string> = {}
 const imageFemaleMap: Record<string, string> = {}
+const pokemonImageMap: Record<string, any> = {}
 for (const pi of pokemonImageRaw) {
+  pokemonImageMap[pi.id] = pi
   if (pi.dicListImage) {
     const icon = pi.dicListImage.replace(/^cap/, 'icon').replace(/_128(_\d+)?$/, '')
     imageMap[pi.id] = `${IMG_BASE}${icon}.png`
@@ -186,6 +189,18 @@ for (const pi of pokemonImageRaw) {
     const icon = pi.dicListImageFemale.replace(/^cap/, 'icon').replace(/_128(_\d+)?$/, '')
     imageFemaleMap[pi.id] = `${IMG_BASE}${icon}.png`
   }
+}
+
+const pokemonModelMap: Record<string, any> = {}
+for (const pm of pokemonModelRaw) pokemonModelMap[pm.id] = pm
+
+// 超极巨化形态在 pokemonImage.json 中未绑定 mdPokemonModel，按命名规律补齐对应模型名
+function resolveDMaxModel(d: any): { model: string; modelShiny: string } | null {
+  if (d.isDMax !== 1) return null
+  const dex4 = String(d.dictionaryId).padStart(4, '0')
+  const suffix = d.id === 'DI0892001G' ? '82_00' : '81_00'
+  const model = `pm${dex4}_${suffix}`
+  return { model, modelShiny: `${model}_rare` }
 }
 
 const catRaw = loadJson('category.json')
@@ -414,6 +429,22 @@ const pokemonStatic = dictRaw
     const zukanKeyFemale = `${dexNum}_${d.formNo || 0}_1_${d.isDMax || 0}`
     const imageFemale = zukanImageMap[zukanKeyFemale] || ''
     if (imageFemale) entry.if = imageFemale.replace(ZUKAN_IMG_PREFIX, '').replace(/\.png$/, '')
+
+    // 3D 模型映射：dictionary.json -> pokemonImage.json -> pokemonModel.json
+    const pi = pokemonImageMap[d.mdPokemonImage]
+    const pmMale = pi?.mdPokemonModel ? pokemonModelMap[pi.mdPokemonModel] : null
+    const pmFemale = pi?.mdPokemonModelFemale ? pokemonModelMap[pi.mdPokemonModelFemale] : null
+    const pmPrimary = pmMale || pmFemale || resolveDMaxModel(d)
+    if (pmPrimary?.model) {
+      entry.m = pmPrimary.model
+      const shiny = pmPrimary.modelShiny || ''
+      if (shiny !== `${pmPrimary.model}_rare`) entry.ms = shiny
+    }
+    if (pmMale && pmFemale && pmFemale.model && pmFemale.model !== pmMale.model) {
+      entry.mf = pmFemale.model
+      const shinyF = pmFemale.modelShiny || ''
+      if (shinyF !== `${pmFemale.model}_rare`) entry.msf = shinyF
+    }
     return entry
   })
 

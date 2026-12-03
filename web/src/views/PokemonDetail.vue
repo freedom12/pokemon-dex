@@ -8,15 +8,43 @@
 
     <!-- 顶部两栏布局 -->
     <div class="detail-top">
-      <!-- 左侧：图片 + 形态 -->
+      <!-- 左侧：图片/3D模型 + 切换 + 形态 -->
       <div class="detail-top-left">
-        <div class="detail-img-container">
-          <a v-if="displayImage" :href="`https://wiki.52poke.com/wiki/${pokemon.name}`" target="_blank" rel="noopener">
-            <img :src="displayImage" :alt="pokemon.name" class="detail-main-img" />
-          </a>
-          <a v-else-if="displayIcon" :href="`https://wiki.52poke.com/wiki/${pokemon.name}`" target="_blank" rel="noopener">
-            <PokemonIcon :src="displayIcon" :fallback-src="pokemon.icon" :alt="pokemon.name" />
-          </a>
+        <div v-if="hasModel" class="media-switch-bar">
+          <div class="media-segmented">
+            <button
+              type="button"
+              class="media-seg-btn"
+              :class="{ active: mediaMode === 'image' }"
+              @click="mediaMode = 'image'"
+            >
+              图片
+            </button>
+            <button
+              type="button"
+              class="media-seg-btn"
+              :class="{ active: mediaMode === 'model' }"
+              @click="mediaMode = 'model'"
+            >
+              3D 模型
+            </button>
+          </div>
+        </div>
+        <div class="detail-img-container" :class="{ 'is-model-mode': isShowingModel }">
+          <PokemonModelViewer
+            v-if="isShowingModel"
+            v-model:shiny="showShinyModel"
+            :model-name="activeModelName"
+            :has-shiny="hasShinyModel"
+          />
+          <template v-else>
+            <a v-if="displayImage" :href="`https://wiki.52poke.com/wiki/${pokemon.name}`" target="_blank" rel="noopener">
+              <img :src="displayImage" :alt="pokemon.name" class="detail-main-img" />
+            </a>
+            <a v-else-if="displayIcon" :href="`https://wiki.52poke.com/wiki/${pokemon.name}`" target="_blank" rel="noopener">
+              <PokemonIcon :src="displayIcon" :fallback-src="pokemon.icon" :alt="pokemon.name" />
+            </a>
+          </template>
         </div>
         <div v-if="forms.length > 1" class="filter-bar" style="margin-top:8px;justify-content:center;max-width:520px">
           <button v-for="f in forms" :key="f.id" class="filter-btn" :class="{ active: f.id === pokemon.id }" @click="switchForm(f)">{{ f.form || '普通' }}</button>
@@ -163,7 +191,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, defineAsyncComponent, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getPokemon, getGameGroups, getSoftwares, getMoves, getLearnsets, getPokemonDesc, getAbilities, getTypes, getStats, type GameGroup, type Pokemon, type MoveEntry } from '../data'
 import { ZUKAN_DESC_GAMES } from '../constants/zukanDescGames'
@@ -184,6 +212,8 @@ import { buildEvoTree } from '../utils/evo'
 import { usePokemonLookup } from '../composables/usePokemonLookup'
 import type { EvoNode, EvoBranchNode, EvoTreeItem } from '../utils/evo'
 
+const PokemonModelViewer = defineAsyncComponent(() => import('../components/PokemonModelViewer.vue'))
+
 defineProps({ id: String })
 const route = useRoute()
 const router = useRouter()
@@ -194,6 +224,8 @@ const evoTree = ref<ReturnType<typeof buildEvoTree>>([])
 const gameGroups = ref<GameGroup[]>([])
 const softwareMap = ref<Record<string, string>>({})
 const showFemale = ref(false)
+const mediaMode = ref<'image' | 'model'>('image')
+const showShinyModel = ref(false)
 const learnsetData = ref<Record<string, VgData> | null>(null)
 const movesMap = ref<Record<string, MoveEntry>>({})
 const allLearnsets = ref<Learnsets>({})
@@ -256,6 +288,29 @@ const displayImage = computed(() => {
   if (showFemale.value && pokemon.value.imageFemale) return pokemon.value.imageFemale
   return pokemon.value.image || ''
 })
+
+const normalModelName = computed(() => {
+  if (!pokemon.value) return ''
+  if (showFemale.value && pokemon.value.modelFemale) return pokemon.value.modelFemale
+  return pokemon.value.model || ''
+})
+
+const shinyModelName = computed(() => {
+  if (!pokemon.value) return ''
+  if (showFemale.value && pokemon.value.modelFemale) {
+    return pokemon.value.modelShinyFemale || pokemon.value.modelFemale
+  }
+  return pokemon.value.modelShiny || pokemon.value.model || ''
+})
+
+const hasModel = computed(() => !!normalModelName.value)
+const hasShinyModel = computed(
+  () => !!shinyModelName.value && shinyModelName.value !== normalModelName.value,
+)
+const activeModelName = computed(() =>
+  showShinyModel.value && hasShinyModel.value ? shinyModelName.value : normalModelName.value,
+)
+const isShowingModel = computed(() => mediaMode.value === 'model' && !!activeModelName.value)
 
 const statList = computed(() => {
   const m = statNames.value
@@ -397,6 +452,44 @@ watch(() => route.params.id, loadData)
 </script>
 
 <style scoped>
+.media-switch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.media-segmented {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--bg2);
+  border: 1px solid var(--border);
+}
+.media-seg-btn {
+  padding: 5px 16px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text2);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s var(--ease-out);
+}
+.media-seg-btn:hover {
+  color: var(--text);
+}
+.media-seg-btn.active {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(var(--accent-rgb), 0.3);
+}
+@media (max-width: 800px) {
+  .detail-img-container.is-model-mode {
+    height: min(88vw, 420px);
+  }
+}
 .type-eff-bar {
   display: flex; gap: 6px; flex-wrap: wrap;
 }
