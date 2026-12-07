@@ -27,91 +27,88 @@
       </button>
     </div>
 
-    <!-- 右上角状态/工具按钮 -->
+    <!-- 右上角设置入口 -->
     <div v-if="!loadError" class="model-top-bar">
       <button
         type="button"
         class="model-icon-btn"
-        :class="{ active: autoRotate }"
-        title="自动旋转"
-        @click="toggleAutoRotate"
-      >
-        ↻
-      </button>
-      <button type="button" class="model-icon-btn" title="重置视角" @click="resetCamera">⌖</button>
-      <button
-        type="button"
-        class="model-icon-btn"
-        :class="{ active: showGrid }"
-        title="显示地面网格"
-        @click="toggleGrid"
-      >
-        #
-      </button>
-      <button
-        type="button"
-        class="model-icon-btn"
         :class="{ active: showSettings }"
-        title="更多设置"
+        title="设置"
         @click="showSettings = !showSettings"
       >
         ⚙
       </button>
     </div>
 
-    <!-- 展开的更多设置浮层 -->
+    <!-- 设置菜单 -->
     <div v-if="showSettings && !loadError" class="model-settings-pop">
-      <div class="setting-row">
-        <label>速度</label>
-        <input
-          v-model.number="speed"
-          type="range"
-          min="0.25"
-          max="2"
-          step="0.05"
-          @input="onSpeedChange"
-        />
-        <span class="setting-val">{{ speed.toFixed(2) }}×</span>
-      </div>
-
-      <template v-for="expr in expressions" :key="expr.layerIndex">
-        <div class="setting-row">
-          <label :title="expr.label">{{ expr.label }}</label>
-          <input
-            type="range"
-            min="-1"
-            :max="expr.steps.length - 1"
-            step="1"
-            :value="exprValues[expr.layerIndex] ?? -1"
-            @input="onExprInput(expr, $event)"
-          />
-          <span class="setting-val">{{
-            (exprValues[expr.layerIndex] ?? -1) < 0 ? '关' : exprValues[expr.layerIndex]
-          }}</span>
-        </div>
-      </template>
-
-      <div class="setting-row">
-        <label>光照强度</label>
-        <input
-          v-model.number="lightCoef"
-          type="range"
-          min="0"
-          max="1"
-          step="0.05"
-          @input="onLightChange"
-        />
-        <span class="setting-val">{{ lightCoef.toFixed(2) }}</span>
-      </div>
-
-      <div class="setting-checks">
+      <div class="setting-group">
+        <div class="setting-title">视图</div>
         <label class="setting-check">
-          <input v-model="followCamera" type="checkbox" @change="onLightChange" />
-          <span>光源跟随视角</span>
+          <input v-model="autoRotate" type="checkbox" @change="onAutoRotateChange" />
+          <span>自动旋转</span>
+        </label>
+        <label class="setting-check">
+          <input v-model="showGrid" type="checkbox" @change="onGridChange" />
+          <span>显示网格</span>
         </label>
         <label class="setting-check">
           <input v-model="showSkeleton" type="checkbox" @change="onSkeletonChange" />
           <span>显示骨骼</span>
+        </label>
+        <button type="button" class="setting-action-btn" @click="resetCamera">重置视角</button>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-title">动画</div>
+        <div class="setting-row">
+          <label>速度</label>
+          <input
+            v-model.number="speed"
+            type="range"
+            min="0.25"
+            max="2"
+            step="0.05"
+            @input="onSpeedChange"
+          />
+          <span class="setting-val">{{ speed.toFixed(2) }}×</span>
+        </div>
+
+        <template v-for="expr in expressions" :key="expr.layerIndex">
+          <div class="setting-row">
+            <label :title="expr.label">{{ expr.label }}</label>
+            <input
+              type="range"
+              min="-1"
+              :max="expr.steps.length - 1"
+              step="1"
+              :value="exprValues[expr.layerIndex] ?? -1"
+              @input="onExprInput(expr, $event)"
+            />
+            <span class="setting-val">{{
+              (exprValues[expr.layerIndex] ?? -1) < 0 ? '关' : exprValues[expr.layerIndex]
+            }}</span>
+          </div>
+        </template>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-title">光照</div>
+        <div class="setting-row">
+          <label>光照强度</label>
+          <input
+            v-model.number="lightCoef"
+            type="range"
+            min="0"
+            max="1"
+            step="0.05"
+            @input="onLightChange"
+          />
+          <span class="setting-val">{{ lightCoef.toFixed(2) }}</span>
+        </div>
+        <label class="setting-check">
+          <input v-model="followCamera" type="checkbox" @change="onLightChange" />
+          <span>光源跟随视角</span>
         </label>
       </div>
 
@@ -237,13 +234,11 @@ function onExprInput(expr: ExpressionChannelInfo, e: Event) {
   engine?.setExpression(expr.layerIndex, expr.clipIndex, k < 0 ? null : expr.steps[k])
 }
 
-function toggleAutoRotate() {
-  autoRotate.value = !autoRotate.value
+function onAutoRotateChange() {
   engine?.setAutoRotate(autoRotate.value)
 }
 
-function toggleGrid() {
-  showGrid.value = !showGrid.value
+function onGridChange() {
   engine?.setShowGrid(showGrid.value)
 }
 
@@ -473,6 +468,8 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 8px;
   font-size: 12px;
+  max-height: calc(100% - 58px);
+  overflow-y: auto;
 }
 
 .setting-row {
@@ -500,12 +497,21 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 
-.setting-checks {
+.setting-group {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding-top: 4px;
+  gap: 6px;
+}
+
+.setting-group + .setting-group {
+  padding-top: 8px;
   border-top: 1px solid var(--border);
+}
+
+.setting-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text2);
 }
 
 .setting-check {
@@ -533,6 +539,7 @@ onBeforeUnmount(() => {
   font-size: 11px;
 }
 
+.setting-action-btn,
 .setting-shot-btn {
   padding: 3px 10px;
   border-radius: 6px;
@@ -541,8 +548,15 @@ onBeforeUnmount(() => {
   color: var(--text);
   font-size: 11px;
   cursor: pointer;
+  transition: all 0.2s var(--ease-out);
 }
 
+.setting-action-btn {
+  width: 100%;
+  height: 26px;
+}
+
+.setting-action-btn:hover,
 .setting-shot-btn:hover {
   border-color: var(--accent);
   color: var(--accent);
