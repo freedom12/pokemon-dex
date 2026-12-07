@@ -5,7 +5,7 @@
     <div class="page-header">
       <div>
         <div class="page-title">宝可梦列表</div>
-        <div class="page-count">共 {{ filtered.length }} 条</div>
+        <div class="page-count">共 {{ groups.length }} 条</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center">
         <IconSelect v-model="typeFilter" :options="typeOptions" placeholder="全部属性">
@@ -32,89 +32,48 @@
 
 <script setup lang="ts">
 defineOptions({ name: 'PokemonList' })
-import { ref, computed, onMounted, watch } from 'vue'
-import { getPokemon, getTypes, getDexList, type DexListEntry, type Pokemon, type TypeEntry } from '../data'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
+import { usePokemonList } from '../composables/usePokemonList'
 import PokemonCard from '../components/PokemonCard.vue'
 import DexSelect from '../components/DexSelect.vue'
 import IconSelect from '../components/IconSelect.vue'
 import TypeIcon from '../components/TypeIcon.vue'
 import Pagination from '../components/Pagination.vue'
 
-const allPokemon = ref<Pokemon[]>([])
-const types = ref<TypeEntry[]>([])
-const dexList = ref<DexListEntry[]>([])
-const loaded = ref(false)
-const error = ref('')
-const search = ref('')
-const typeFilter = ref('')
-const dexFilter = ref('')
-const page = ref(1)
-const pageSize = 60
+// 筛选、页码和滚动位置放在 composable 里：从详情页回来时原样还原，详情页也用它决定上一个 / 下一个
+const {
+  search, typeFilter, dexFilter, page,
+  loaded, error, types, dexList, groups,
+  load, rememberScroll, restoreScroll,
+} = usePokemonList()
 
-onMounted(async () => {
-  try {
-    const [p, t, d] = await Promise.all([getPokemon(), getTypes(), getDexList()])
-    allPokemon.value = p
-    types.value = t
-    dexList.value = d
-    loaded.value = true
-  } catch {
-    error.value = '数据加载失败，请刷新重试'
-  }
-})
+const pageSize = 60
 
 const typeOptions = computed(() =>
   types.value.map(ty => ({ value: ty.id, label: ty.name }))
 )
 
-const filtered = computed(() => {
-  let groups: Array<{ dexNum: number; forms: Pokemon[] }>
-  if (dexFilter.value) {
-    // 图鉴模式：按图鉴内顺序排列，只包含图鉴内的形态，按 dexNum 分组
-    const dex = dexList.value.find(d => d.id === dexFilter.value)
-    if (dex) {
-      const pokemonMap = new Map(allPokemon.value.map(p => [p.id, p]))
-      const groupMap = new Map()
-      for (const id of dex.pokemonIds) {
-        const p = pokemonMap.get(id)
-        if (!p) continue
-        if (!groupMap.has(p.dexNum)) groupMap.set(p.dexNum, { dexNum: p.dexNum, forms: [] })
-        groupMap.get(p.dexNum).forms.push(p)
-      }
-      groups = [...groupMap.values()]
-    } else {
-      groups = allPokemon.value.map(p => ({ dexNum: p.dexNum, forms: [p] }))
-    }
-  } else {
-    // 全国图鉴模式：按 dexNum 分组，包含所有形态
-    const groupMap = new Map()
-    for (const p of allPokemon.value) {
-      if (!groupMap.has(p.dexNum)) groupMap.set(p.dexNum, { dexNum: p.dexNum, forms: [] })
-      groupMap.get(p.dexNum).forms.push(p)
-    }
-    groups = [...groupMap.values()]
-  }
-
-  if (search.value) {
-    const q = search.value.toLowerCase()
-    groups = groups.filter(g =>
-      g.forms.some(p => p.name.toLowerCase().includes(q)) ||
-      String(g.dexNum).includes(q) ||
-      String(g.dexNum).padStart(4, '0').includes(q)
-    )
-  }
-  if (typeFilter.value) {
-    groups = groups.filter(g => g.forms.some(p => p.types.some(t => t.id === typeFilter.value)))
-  }
-  return groups
-})
-
-const totalPages = computed(() => Math.ceil(filtered.value.length / pageSize))
+const totalPages = computed(() => Math.ceil(groups.value.length / pageSize))
 const paged = computed(() => {
   const start = (page.value - 1) * pageSize
-  return filtered.value.slice(start, start + pageSize)
+  return groups.value.slice(start, start + pageSize)
 })
 
-watch([search, typeFilter, dexFilter], () => { page.value = 1 })
+// 路由不再把列表滚到顶部，由这里还原离开前的位置
+onActivated(() => {
+  restoreScroll()
+  // 刷新页面时也要记下位置，重新加载后回到原处；只在列表页显示期间监听，免得记下别的页面的位置
+  window.addEventListener('pagehide', rememberScroll)
+})
+// keep-alive 停用组件时页面已经换成新内容，读不到旧的滚动位置，所以要在离开路由前记录
+onBeforeRouteLeave(rememberScroll)
+onDeactivated(() => window.removeEventListener('pagehide', rememberScroll))
+onBeforeUnmount(() => window.removeEventListener('pagehide', rememberScroll))
 
+onMounted(async () => {
+  await load()
+  await nextTick()
+  restoreScroll()
+})
 </script>

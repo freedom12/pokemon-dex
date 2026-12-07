@@ -2,9 +2,8 @@
   <div v-if="error" class="loading" style="color:var(--accent)">{{ error }}</div>
   <div v-else-if="!pokemon" class="loading">加载中...</div>
   <template v-else>
-    <div style="padding-top:12px">
-      <router-link to="/pokemons" style="font-size:13px">← 返回</router-link>
-    </div>
+    <!-- 顶部：左「上一个」右「下一个」，沿着图鉴列表的顺序 -->
+    <PokemonDetailNav :prev="neighbors.prev" :next="neighbors.next" @select="goTo" />
 
     <!-- 顶部两栏布局 -->
     <div class="detail-top">
@@ -206,11 +205,13 @@ import ShapeIcon from '../components/ShapeIcon.vue'
 import StatIcon from '../components/StatIcon.vue'
 import ColorBadge from '../components/ColorBadge.vue'
 import LearnsetSection from '../components/LearnsetSection.vue'
+import PokemonDetailNav from '../components/PokemonDetailNav.vue'
 import PokemonLookup from '../components/PokemonLookup.vue'
 import PtcgRelatedCardsSection from '../components/PtcgRelatedCardsSection.vue'
 import CollapseSection from '../components/CollapseSection.vue'
 import { buildEvoTree } from '../utils/evo'
 import { usePokemonLookup } from '../composables/usePokemonLookup'
+import { usePokemonList } from '../composables/usePokemonList'
 import type { EvoNode, EvoBranchNode, EvoTreeItem } from '../utils/evo'
 
 const PokemonModelViewer = defineAsyncComponent(() => import('../components/PokemonModelViewer.vue'))
@@ -344,7 +345,8 @@ function statColor(val: number) {
 async function loadData() {
   try {
     error.value = ''
-    const [all, gg, sw, allMoves, learnsets, abList, typeList, statEntries] = await Promise.all([getPokemon(), getGameGroups(), getSoftwares(), getMoves(), getLearnsets().catch(() => ({} as Learnsets)), getAbilities(), getTypes(), getStats()])
+    // 最后一项加载图鉴列表，它决定上一个 / 下一个的顺序
+    const [all, gg, sw, allMoves, learnsets, abList, typeList, statEntries] = await Promise.all([getPokemon(), getGameGroups(), getSoftwares(), getMoves(), getLearnsets().catch(() => ({} as Learnsets)), getAbilities(), getTypes(), getStats(), loadList()])
   allPokemon.value = all
   allTypes.value = typeList
   const sMap: Record<string, string> = {}
@@ -452,6 +454,12 @@ async function loadData() {
 function lookupAbility(ab: { name: string }) {
   lookupByAbility(ab.name, allPokemon.value)
 }
+
+const { load: loadList, getNeighbors } = usePokemonList()
+// 上一个 / 下一个：同一编号的其它形态用上面的形态按钮切换，不在这里重复出现
+const neighbors = computed(() =>
+  pokemon.value ? getNeighbors(pokemon.value) : { prev: null, next: null },
+)
 
 function switchForm(f: Pokemon) { router.push(`/pokemon/${f.id}`) }
 function goTo(e: EvoNode) { if (e.id) router.push(`/pokemon/${e.id}`) }

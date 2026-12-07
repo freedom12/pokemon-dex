@@ -2,7 +2,9 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 export default createRouter({
   history: createWebHistory('/pokedex/'),
-  scrollBehavior(_to, _from, savedPosition) {
+  scrollBehavior(to, _from, savedPosition) {
+    // 列表页自己还原离开前的滚动位置（从详情页返回、浏览器后退都适用）
+    if (to.path === '/pokemons') return false
     if (savedPosition) return savedPosition
     return { top: 0 }
   },
