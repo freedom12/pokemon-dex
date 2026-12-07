@@ -7,6 +7,7 @@ import type {
   BuiltModel,
   LightingSettings,
   LoadedModelInfo,
+  ModelViewParams,
   PreparedShader,
   TextureInfo,
   ViewerEngineOptions,
@@ -37,6 +38,9 @@ interface ActiveModelRuntime {
   anim: ModelAnimationController
   originNode: THREE.Bone | null
   disposables: Disposable[]
+  /** Extent over the whole default clip, measured once so the default camera never depends on the current frame */
+  bounds: THREE.Box3
+  view: ModelViewParams | null
 }
 
 const DEFAULT_LIGHTING: LightingSettings = {
@@ -49,6 +53,8 @@ const DEFAULT_LIGHTING: LightingSettings = {
 }
 
 const IDENT = new THREE.Matrix4()
+const DEFAULT_VIEW_DIRECTION = new THREE.Vector3(0.35, 0.22, 1).normalize()
+const FRAME_MARGIN = 1.08
 
 function setMatUniform(u: THREE.IUniform<unknown> | undefined, m: THREE.Matrix4): void {
   if (!u) return
@@ -62,6 +68,7 @@ function setMatUniform(u: THREE.IUniform<unknown> | undefined, m: THREE.Matrix4)
 export class ModelViewerEngine {
   private readonly canvas: HTMLCanvasElement
   private readonly baseUrl?: string
+  private readonly viewDirection: THREE.Vector3
   private readonly renderer: THREE.WebGLRenderer
   private readonly scene: THREE.Scene
   private readonly camera: THREE.PerspectiveCamera
@@ -103,6 +110,9 @@ export class ModelViewerEngine {
   constructor(canvas: HTMLCanvasElement, options: ViewerEngineOptions = {}) {
     this.canvas = canvas
     this.baseUrl = options.baseUrl
+    this.viewDirection = options.viewDirection
+      ? new THREE.Vector3().fromArray(options.viewDirection).normalize()
+      : DEFAULT_VIEW_DIRECTION
     this.autoRotate = options.autoRotate ?? false
     this.onError = options.onError
     this.lightingSettings = { ...DEFAULT_LIGHTING, ...options.lighting }
@@ -187,8 +197,14 @@ export class ModelViewerEngine {
     this.camera.updateProjectionMatrix()
   }
 
-  /** Loads a model by catalog name (e.g. "pm0001_00_00") from the remote repository */
-  async loadModel(modelName: string): Promise<LoadedModelInfo | null> {
+  /**
+   * Loads a model by catalog name (e.g. "pm0001_00_00") from the remote repository.
+   * `view` carries the model's default camera hints (look-at height, pitch limits).
+   */
+  async loadModel(
+    modelName: string,
+    view: ModelViewParams | null = null,
+  ): Promise<LoadedModelInfo | null> {
     if (this.disposed) return null
     const token = ++this.loadToken
     this.activeAbort?.abort()
@@ -210,7 +226,7 @@ export class ModelViewerEngine {
       if (this.disposed || token !== this.loadToken) return null
 
       const loadTimeMs = performance.now() - t0
-      return this.mountBuiltModel(built, loadTimeMs)
+      return this.mountBuiltModel(built, loadTimeMs, view)
     } catch (err) {
       if (abort.signal.aborted || this.disposed || token !== this.loadToken) return null
       const error = err instanceof Error ? err : new Error(String(err))
@@ -229,7 +245,11 @@ export class ModelViewerEngine {
     return prepared
   }
 
-  private mountBuiltModel(built: BuiltModel, loadTimeMs: number): LoadedModelInfo {
+  private mountBuiltModel(
+    built: BuiltModel,
+    loadTimeMs: number,
+    view: ModelViewParams | null,
+  ): LoadedModelInfo {
     const { model, bin } = built
     const f32 = (o: number, l: number) => new Float32Array(bin, o, l / 4)
     const u32 = (o: number, l: number) => new Uint32Array(bin, o, l / 4)
@@ -485,16 +505,21 @@ export class ModelViewerEngine {
 
     this.clearModel()
     this.scene.add(root)
+
+    const defaultClipIndex = anim.getDefaultClipIndex()
+    anim.playClip(defaultClipIndex)
+    // the default camera frames the whole default clip, so resetting it gives the same view at any frame
+    const bounds = anim.sampleClipBounds()
+    this.applyViewLimits(view)
     this.current = {
       name: model.name,
       root,
       anim,
       originNode: model.originNode >= 0 ? nodes[model.originNode] : null,
       disposables,
+      bounds,
+      view,
     }
-
-    const defaultClipIndex = anim.getDefaultClipIndex()
-    anim.playClip(defaultClipIndex)
     this.frameModel()
 
     if (this.skelHelper) this.scene.remove(this.skelHelper)
@@ -527,63 +552,30 @@ export class ModelViewerEngine {
     this.current = null
   }
 
+  /**
+   * Restores the default camera: it frames the model's extent over its whole default clip and aims
+   * at the look-at height the game authored for the model, so the result is the same at any frame.
+   */
   frameModel(): void {
     const c = this.current
     if (!c) return
-    c.anim.mixer.update(0)
-    c.anim.applyDrivers()
-    c.anim.updateBones()
-
-    const box = new THREE.Box3()
-    const v = new THREE.Vector3()
-    const out = new THREE.Vector3()
-    const t = new THREE.Vector3()
-    const anyVisible = c.anim.meshes.some((x) => x.group.visible)
-
-    for (const m of c.anim.meshes) {
-      if (!m.group.visible && anyVisible) continue
-      if (!m.md.attributes.a_POSITION0 || !m.parts[0]) continue
-      const posAttr = m.parts[0].geometry.getAttribute('a_POSITION0')
-      if (!posAttr) continue
-      const arr = posAttr.array as Float32Array
-      const count = arr.length / 3
-      const step = Math.max(1, Math.floor(count / 2000))
-      const si = m.skin ? m.parts[0].geometry.getAttribute('a_skinIndex') : null
-      const sw = m.skin ? m.parts[0].geometry.getAttribute('a_skinWeight') : null
-
-      for (let i = 0; i < count; i += step) {
-        v.fromArray(arr, i * 3)
-        if (m.skin && m.boneData && si && sw) {
-          out.set(0, 0, 0)
-          for (let k = 0; k < 4; k++) {
-            const w = sw.array[i * 4 + k]
-            if (!w) continue
-            const bi = si.array[i * 4 + k]
-            this.tmpM.fromArray(m.boneData, bi * 16)
-            t.copy(v).applyMatrix4(this.tmpM).multiplyScalar(w)
-            out.add(t)
-          }
-          v.copy(out)
-        } else {
-          v.applyMatrix4(m.md.node >= 0 ? c.anim.nodes[m.md.node].matrixWorld : IDENT)
-        }
-        box.expandByPoint(v)
-      }
-    }
-
+    const box = c.bounds.isEmpty() ? c.anim.measureBounds(new THREE.Box3()) : c.bounds
     if (box.isEmpty()) {
       box.set(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1))
     }
     const size = box.getSize(new THREE.Vector3())
     const center = box.getCenter(new THREE.Vector3())
     const radius = Math.max(size.length() * 0.5, 0.05)
-    const dist = (radius / Math.sin(THREE.MathUtils.degToRad(this.camera.fov) / 2)) * 1.08
+
+    // the game aims at a hand-tuned height per model: the body, not the middle of a long tail or anchor
+    const target = center.clone()
+    const centerY = c.view?.centerY
+    if (centerY !== undefined && Number.isFinite(centerY)) target.y = centerY / 100
+    const dist = this.fitDistance(radius, Math.abs(target.y - center.y))
 
     c.root.rotation.y = 0
-    this.controls.target.copy(center)
-    this.camera.position
-      .copy(center)
-      .add(new THREE.Vector3(0.35, 0.22, 1).normalize().multiplyScalar(dist))
+    this.controls.target.copy(target)
+    this.camera.position.copy(target).addScaledVector(this.viewDirection, dist)
     this.camera.near = dist / 100
     this.camera.far = dist * 100
     this.camera.updateProjectionMatrix()
@@ -591,6 +583,52 @@ export class ModelViewerEngine {
     this.grid.scale.setScalar(Math.max(radius, 0.1) / 1.5)
     this.grid.position.set(center.x, box.min.y, center.z)
     this.controls.update()
+  }
+
+  /**
+   * Distance along the view axis at which a sphere of `radius` fits the field of view. The sphere
+   * surrounds the model's bounds while the camera aims at the look-at point, which is `offset`
+   * below or above the bounds centre.
+   */
+  private fitDistance(radius: number, offset: number): number {
+    const halfVertical = THREE.MathUtils.degToRad(this.camera.fov) / 2
+    const halfHorizontal = Math.atan(Math.tan(halfVertical) * this.camera.aspect)
+    const reach = radius / Math.sin(Math.min(halfVertical, halfHorizontal))
+    if (offset < 1e-6) return reach * FRAME_MARGIN
+
+    // sideways the sphere only has to clear the narrower half-angle
+    const sideways = Math.sqrt(Math.max(0, reach * reach - offset * offset))
+
+    // up/down its widest tangent as seen from the camera is atan(offset / d) + asin(radius / |camera - centre|)
+    const widest = (d: number) =>
+      Math.atan(offset / d) + Math.asin(Math.min(1, radius / Math.hypot(d, offset)))
+    let lo = 0
+    let hi = radius / Math.sin(halfVertical) + offset * 2
+    while (widest(hi) > halfVertical) hi *= 2
+    for (let i = 0; i < 30; i++) {
+      const mid = (lo + hi) / 2
+      if (widest(mid) > halfVertical) lo = mid
+      else hi = mid
+    }
+    return Math.max(sideways, hi) * FRAME_MARGIN
+  }
+
+  // the game only lets the camera pitch between per-model limits (degrees from the horizon)
+  private applyViewLimits(view: ModelViewParams | null): void {
+    const min = view?.angleMin
+    const max = view?.angleMax
+    const toPolar = (v: number | undefined) =>
+      v !== undefined && Number.isFinite(v) ? Math.PI / 2 - THREE.MathUtils.degToRad(v) : null
+    this.controls.minPolarAngle = toPolar(max) ?? 0
+    this.controls.maxPolarAngle = toPolar(min) ?? Math.PI
+  }
+
+  /** Re-aims the default camera with new view hints (e.g. the female model's look-at height) */
+  setModelView(view: ModelViewParams | null): void {
+    if (!this.current) return
+    this.current.view = view
+    this.applyViewLimits(view)
+    this.frameModel()
   }
 
   // ─── 播放、表情与场景控制 API ────────────────────────────────────────────

@@ -195,12 +195,18 @@ const pokemonModelMap: Record<string, any> = {}
 for (const pm of pokemonModelRaw) pokemonModelMap[pm.id] = pm
 
 // 超极巨化形态在 pokemonImage.json 中未绑定 mdPokemonModel，按命名规律补齐对应模型名
-function resolveDMaxModel(d: any): { model: string; modelShiny: string } | null {
+// （pokemonModel.json 中没有对应行：注视点高度留空由前端回退到包围盒中心，俯仰角限制沿用通用的 -45/45）
+function resolveDMaxModel(d: any): {
+  model: string
+  modelShiny: string
+  viewAngleMin: number
+  viewAngleMax: number
+} | null {
   if (d.isDMax !== 1) return null
   const dex4 = String(d.dictionaryId).padStart(4, '0')
   const suffix = d.id === 'DI0892001G' ? '82_00' : '81_00'
   const model = `pm${dex4}_${suffix}`
-  return { model, modelShiny: `${model}_rare` }
+  return { model, modelShiny: `${model}_rare`, viewAngleMin: -45, viewAngleMax: 45 }
 }
 
 const catRaw = loadJson('category.json')
@@ -439,11 +445,16 @@ const pokemonStatic = dictRaw
       entry.m = pmPrimary.model
       const shiny = pmPrimary.modelShiny || ''
       if (shiny !== `${pmPrimary.model}_rare`) entry.ms = shiny
+      // 3D 默认相机参数：vc = viewCenterYFix 注视点高度（cm），va = viewAngleMin/Max 相机俯仰角限制（度）
+      if (pmPrimary.viewCenterYFix !== undefined) entry.vc = pmPrimary.viewCenterYFix
+      entry.va = [pmPrimary.viewAngleMin, pmPrimary.viewAngleMax]
     }
     if (pmMale && pmFemale && pmFemale.model && pmFemale.model !== pmMale.model) {
       entry.mf = pmFemale.model
       const shinyF = pmFemale.modelShiny || ''
       if (shinyF !== `${pmFemale.model}_rare`) entry.msf = shinyF
+      entry.vcf = pmFemale.viewCenterYFix
+      entry.vaf = [pmFemale.viewAngleMin, pmFemale.viewAngleMax]
     }
     return entry
   })

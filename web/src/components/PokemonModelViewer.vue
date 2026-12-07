@@ -155,11 +155,17 @@ import {
   type ExpressionChannelInfo,
   type LoadedModelInfo,
 } from '../model3d'
+import type { PokemonModelView } from '../types'
 
 const props = defineProps<{
   modelName: string
+  modelView?: PokemonModelView | null
   hasShiny?: boolean
   shiny?: boolean
+  /** 初始是否显示地面网格，之后可在设置菜单里切换 */
+  initialShowGrid?: boolean
+  /** 默认相机正对模型正面平视，而不是略带俯角的 3/4 视角 */
+  frontView?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -178,7 +184,7 @@ const selectedClip = ref(-1)
 const playing = ref(true)
 const speed = ref(1)
 const autoRotate = ref(false)
-const showGrid = ref(false)
+const showGrid = ref(props.initialShowGrid ?? false)
 const showSkeleton = ref(false)
 const showSettings = ref(false)
 const lightCoef = ref(0.6)
@@ -191,7 +197,7 @@ async function loadCurrentModel(name: string) {
   loading.value = true
   loadError.value = ''
   try {
-    const info = await engine.loadModel(name)
+    const info = await engine.loadModel(name, props.modelView ?? null)
     if (!info) return // superseded by newer load or disposed
     modelInfo.value = info
     animations.value = info.animations
@@ -271,6 +277,7 @@ onMounted(() => {
     engine = new ModelViewerEngine(canvasRef.value, {
       backgroundColor: '#192338',
       showGrid: showGrid.value,
+      viewDirection: props.frontView ? [0, 0, 1] : undefined,
       autoRotate: autoRotate.value,
       lighting: {
         coefficient: lightCoef.value,
@@ -285,9 +292,11 @@ onMounted(() => {
 })
 
 watch(
-  () => props.modelName,
-  (name) => {
-    if (name && engine) loadCurrentModel(name)
+  () => [props.modelName, props.modelView] as const,
+  ([name, view], [prevName, prevView]) => {
+    if (!engine || !name) return
+    if (name !== prevName) loadCurrentModel(name)
+    else if (view !== prevView) engine.setModelView(view ?? null)
   },
 )
 

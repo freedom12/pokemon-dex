@@ -55,6 +55,7 @@ interface ClipMeta {
 }
 
 const ONE_KEY = new Float32Array([0])
+const IDENT = new THREE.Matrix4()
 const UV_MAP: Readonly<Record<string, string>> = {
   ColorUVTranslate: '_ColorBase',
   Layer1UVTranslate: '_Layer1Base',
@@ -149,6 +150,10 @@ export class ModelAnimationController {
   private readonly expressions = new Map<number, ExpressionSelection>()
   private readonly tmpMat = new THREE.Matrix4()
   private readonly nodeByUuid = new Map<string, THREE.Bone>()
+  private readonly boundsPoint = new THREE.Vector3()
+  private readonly boundsSkinned = new THREE.Vector3()
+  private readonly boundsWeighted = new THREE.Vector3()
+  private readonly boundsMatrix = new THREE.Matrix4()
 
   action: THREE.AnimationAction | null = null
   clipIndex = -1
@@ -422,5 +427,70 @@ export class ModelAnimationController {
       }
       m.boneTex.needsUpdate = true
     }
+  }
+
+  /**
+   * Expands `box` with the model's extent in the current pose. Skinned vertices are evaluated from
+   * the bone matrices (at most ~2000 samples per mesh); meshes hidden at this pose are skipped.
+   */
+  measureBounds(box: THREE.Box3): THREE.Box3 {
+    const anyVisible = this.meshes.some((m) => m.group.visible)
+    for (const m of this.meshes) {
+      if (!m.group.visible && anyVisible) continue
+      const geo = m.parts[0]?.geometry
+      const position = geo?.getAttribute('a_POSITION0')
+      if (!geo || !position) continue
+      const positions = position.array
+      const count = positions.length / 3
+      const step = Math.max(1, Math.floor(count / 2000))
+      const skinIndex = m.skin && m.boneData ? geo.getAttribute('a_skinIndex') : null
+      const skinWeight = m.skin && m.boneData ? geo.getAttribute('a_skinWeight') : null
+      const skinned = !!m.skin && !!m.boneData && !!skinIndex && !!skinWeight
+      const nodeMatrix = m.md.node >= 0 ? this.nodes[m.md.node].matrixWorld : IDENT
+
+      for (let i = 0; i < count; i += step) {
+        const v = this.boundsPoint.fromArray(positions, i * 3)
+        if (skinned && skinIndex && skinWeight && m.boneData) {
+          const out = this.boundsSkinned.set(0, 0, 0)
+          for (let k = 0; k < 4; k++) {
+            const w = skinWeight.array[i * 4 + k]
+            if (!w) continue
+            const bone = skinIndex.array[i * 4 + k]
+            this.boundsWeighted
+              .copy(v)
+              .applyMatrix4(this.boundsMatrix.fromArray(m.boneData, bone * 16))
+              .multiplyScalar(w)
+            out.add(this.boundsWeighted)
+          }
+          v.copy(out)
+        } else {
+          v.applyMatrix4(nodeMatrix)
+        }
+        box.expandByPoint(v)
+      }
+    }
+    return box
+  }
+
+  /**
+   * Bounds the model over the whole clip that is playing: the clip is sampled evenly and the poses
+   * are unioned, so the result does not depend on the frame the clip happens to be in. The clip is
+   * rewound to its start afterwards.
+   */
+  sampleClipBounds(samples = 12): THREE.Box3 {
+    const box = new THREE.Box3()
+    const clip = this.action ? this.clips[this.clipIndex] : null
+    const count = clip ? Math.max(1, samples) : 1
+    for (let i = 0; i < count; i++) {
+      // stay short of the end so a non-looping clip never finishes (and pauses) while being sampled
+      this.mixer.setTime(clip ? (i * clip.duration) / count : 0)
+      this.applyDrivers()
+      this.updateBones()
+      this.measureBounds(box)
+    }
+    this.mixer.setTime(0)
+    this.applyDrivers()
+    this.updateBones()
+    return box
   }
 }

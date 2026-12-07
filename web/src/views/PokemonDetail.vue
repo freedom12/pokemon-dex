@@ -35,6 +35,7 @@
             v-if="isShowingModel"
             v-model:shiny="showShinyModel"
             :model-name="activeModelName"
+            :model-view="activeModelView"
             :has-shiny="hasShinyModel"
           />
           <template v-else>
@@ -310,6 +311,14 @@ const hasShinyModel = computed(
 const activeModelName = computed(() =>
   showShinyModel.value && hasShinyModel.value ? shinyModelName.value : normalModelName.value,
 )
+// 默认相机的注视点高度 / 俯仰限制随性别切换（雌性模型与雄性不同时各自有一份）
+const activeModelView = computed(() => {
+  if (!pokemon.value) return null
+  if (showFemale.value && pokemon.value.modelFemale) {
+    return pokemon.value.modelViewFemale ?? pokemon.value.modelView
+  }
+  return pokemon.value.modelView
+})
 const isShowingModel = computed(() => mediaMode.value === 'model' && !!activeModelName.value)
 
 const statList = computed(() => {

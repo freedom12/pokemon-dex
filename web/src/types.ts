@@ -51,6 +51,17 @@ export interface Pokemon {
   modelShiny: string
   modelFemale: string
   modelShinyFemale: string
+  modelView: PokemonModelView | null
+  modelViewFemale: PokemonModelView | null
+}
+
+/** 3D 模型的默认相机参数（pokemonModel.json 的 view* 字段） */
+export interface PokemonModelView {
+  /** 注视点高度 viewCenterYFix（cm，自模型原点起算），缺失时前端回退到包围盒中心 */
+  centerY?: number
+  /** 相机俯仰角限制 viewAngleMin / viewAngleMax（度，0 为水平） */
+  angleMin: number
+  angleMax: number
 }
 
 export interface ZukanDesc {

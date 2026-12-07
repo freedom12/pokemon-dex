@@ -11,7 +11,7 @@ import type {
   Pokemon, SoftwareEntry, GameGroup, DexListEntry,
   TypeEntry, MoveEntry, NatureEntry, AbilityEntry,
   ItemEntry, LangEntry, BattleSeason,
-  PokemonDescEntry, BattleUsagePokemonItem, BattleDetailData,
+  PokemonDescEntry, PokemonModelView, BattleUsagePokemonItem, BattleDetailData,
 } from './types'
 import type { Learnsets } from './composables/usePokemonLookup'
 
@@ -89,6 +89,10 @@ export const getPokemon = async (lang?: string): Promise<Pokemon[]> => {
       ms?: string
       mf?: string
       msf?: string
+      vc?: number
+      va?: number[]
+      vcf?: number
+      vaf?: number[]
     }>
   >('pokemon')
   const typeMap = Object.fromEntries((await getTypes(language)).map((t) => [t.id, t]))
@@ -97,6 +101,10 @@ export const getPokemon = async (lang?: string): Promise<Pokemon[]> => {
   const colorHexMap = Object.fromEntries(colorEntries.map((c) => [c.id, c.color]))
   const colorNameMap = Object.fromEntries(colorEntries.map((c) => [c.id, c.name]))
   const rootMap = Object.fromEntries(rootData.map((r) => [r.id, r]))
+  const toModelView = (centerY: number | undefined, angles: number[] | undefined): PokemonModelView | null =>
+    centerY === undefined && !angles
+      ? null
+      : { centerY, angleMin: angles?.[0] ?? -45, angleMax: angles?.[1] ?? 45 }
   const data: Pokemon[] = localData.flatMap((local) => {
     const rootEntry = rootMap[local.id!]
     if (!rootEntry) return []
@@ -144,6 +152,8 @@ export const getPokemon = async (lang?: string): Promise<Pokemon[]> => {
       modelShiny: rootEntry.ms !== undefined ? rootEntry.ms : (rootEntry.m ? `${rootEntry.m}_rare` : ''),
       modelFemale: rootEntry.mf ?? '',
       modelShinyFemale: rootEntry.msf !== undefined ? rootEntry.msf : (rootEntry.mf ? `${rootEntry.mf}_rare` : ''),
+      modelView: toModelView(rootEntry.vc, rootEntry.va),
+      modelViewFemale: toModelView(rootEntry.vcf, rootEntry.vaf),
     }]
   })
   cache[key] = data

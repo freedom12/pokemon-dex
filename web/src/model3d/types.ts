@@ -263,6 +263,15 @@ export interface LightingSettings {
   followCamera: boolean
 }
 
+/** Per-model default camera hints, e.g. the game's pokemonModel.json view fields (cm / degrees) */
+export interface ModelViewParams {
+  /** Height of the look-at point above the model origin (viewCenterYFix); falls back to the bounds centre */
+  centerY?: number
+  /** Camera elevation limits from the horizon (viewAngleMin / viewAngleMax) */
+  angleMin?: number
+  angleMax?: number
+}
+
 export interface ViewerEngineOptions {
   /** 远程资源根地址，默认来自 config.ts */
   baseUrl?: string
@@ -270,6 +279,8 @@ export interface ViewerEngineOptions {
   backgroundColor?: string
   /** 是否显示地面参考网格 */
   showGrid?: boolean
+  /** 默认相机相对注视点的方向（模型空间，+Z 为正面），缺省为略带俯角的 3/4 视角 */
+  viewDirection?: [number, number, number]
   /** 是否自动旋转 */
   autoRotate?: boolean
   /** 初始光照参数 */
