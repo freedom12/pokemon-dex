@@ -35,6 +35,7 @@
             v-model:shiny="showShinyModel"
             :model-name="activeModelName"
             :model-view="activeModelView"
+            :visibility-group="activeVisibilityGroup"
             :has-shiny="hasShinyModel"
           />
           <template v-else>
@@ -319,6 +320,11 @@ const activeModelView = computed(() => {
     return pokemon.value.modelViewFemale ?? pokemon.value.modelView
   }
   return pokemon.value.modelView
+})
+// 同一形态的 k 条目共用一个模型，只差模型的可见组（霜奶仙的 7 种糖饰）：kN 对应第 N 组
+const activeVisibilityGroup = computed(() => {
+  const k = /k(\d+)$/.exec(pokemon.value?.id ?? '')
+  return k ? Number(k[1]) : 0
 })
 const isShowingModel = computed(() => mediaMode.value === 'model' && !!activeModelName.value)
 

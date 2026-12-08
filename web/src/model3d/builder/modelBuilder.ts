@@ -18,7 +18,7 @@ import type {
   SubmeshData,
   TextureInfo,
   UnityPPtr,
-  UvDriverData,
+  ShaderPropertyDriver,
   VisDriverData,
 } from '../types'
 import { AssetEnv, CID, type SerializedObjectRef } from '../unity/serializedFile'
@@ -133,6 +133,7 @@ interface UnityMonoBehaviourAsset {
   _materialModifiers?: Array<{
     properties?: Array<{
       textureTransform: UnityPPtr
+      overrideTextureTransform?: UnityPPtr
       propertyName: string
       propertyType: number
       uvScale: { x: number; y: number }
@@ -148,7 +149,6 @@ interface UnityMonoBehaviourAsset {
     renderer: UnityPPtr
   }>
   _visibilityGroups?: Array<{
-    transform?: UnityPPtr
     renderers?: UnityPPtr[]
   }>
   _transparentClusters?: Array<{
@@ -580,9 +580,10 @@ export async function buildModel(
   }
   if (!meshesOut.length) throw new Error('No meshes found in model bundle')
 
-  // ---------------- game scripts (UV / visibility / cluster / animator layers)
-  const uvDrivers: UvDriverData[] = []
+  // ---------------- game scripts (shader properties / visibility / cluster / animator layers)
+  const shaderDrivers: ShaderPropertyDriver[] = []
   const visDrivers: VisDriverData[] = []
+  const visibilityGroups: number[][] = []
   const pendingLayers: PendingLayer[] = []
   const clusters: number[][] = []
   const clipStateName = new Map<string, string>()
@@ -600,16 +601,18 @@ export async function buildModel(
       for (const prop of mm.properties || []) {
         const n = nodeForTransform(o, prop.textureTransform)
         if (n === undefined) continue
+        const on = prop.overrideTextureTransform ? nodeForTransform(o, prop.overrideTextureTransform) : undefined
         for (const b of mm.binders || []) {
           const rO = resolve(o, b.renderer)
           const mi = rO ? rendererIndex.get(keyOf(rO)) : undefined
           if (mi === undefined) continue
-          uvDrivers.push({
+          shaderDrivers.push({
             mesh: mi,
             slot: b.materialIndex,
             property: prop.propertyName,
             propertyType: prop.propertyType,
             node: n,
+            overrideNode: on ?? -1,
             uvScale: [prop.uvScale.x, prop.uvScale.y],
           })
         }
@@ -625,13 +628,15 @@ export async function buildModel(
       const mi = rO ? rendererIndex.get(keyOf(rO)) : undefined
       if (n !== undefined && mi !== undefined) visDrivers.push({ mesh: mi, node: n })
     }
+    // the game keeps exactly one of these renderer groups on display; a group without renderers keeps its slot
     for (const vg of t._visibilityGroups || []) {
-      const n = vg.transform ? nodeForTransform(o, vg.transform) : undefined
+      const list: number[] = []
       for (const rr of vg.renderers || []) {
         const rO = resolve(o, rr)
         const mi = rO ? rendererIndex.get(keyOf(rO)) : undefined
-        if (n !== undefined && mi !== undefined) visDrivers.push({ mesh: mi, node: n })
+        if (mi !== undefined) list.push(mi)
       }
+      visibilityGroups.push(list)
     }
     for (const c of t._transparentClusters || []) {
       const list: number[] = []
@@ -726,8 +731,9 @@ export async function buildModel(
     materials,
     animations,
     layers,
-    uvDrivers,
+    shaderDrivers,
     visDrivers,
+    visibilityGroups,
     originNode,
     clusters,
     tris: totalTris,

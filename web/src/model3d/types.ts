@@ -179,12 +179,32 @@ export interface MeshData {
   sortCenter: [number, number, number]
 }
 
-export interface UvDriverData {
+/** MitakePrefabEntity.ShaderProperty.PropertyType, as serialised in the model bundles */
+export const ShaderPropertyType = {
+  Float: 0,
+  UV: 1,
+  ColorUV: 2,
+  LayerUV: 3,
+  OverrideScaleColorUV: 4,
+  SeparateColorUV: 5,
+  GroundEffectMaskUV: 6,
+  DisplacementUV: 7,
+  MaskU: 8,
+  NegateFloat: 256,
+  BillboardScale: 257,
+} as const
+
+/** One ShaderProperty bound to a renderer material slot (MaterialModifier.properties × binders) */
+export interface ShaderPropertyDriver {
   mesh: number
+  /** index into the renderer's materials, which is also the submesh it draws */
   slot: number
   property: string
   propertyType: number
+  /** textureTransform */
   node: number
+  /** overrideTextureTransform, or -1 */
+  overrideNode: number
   uvScale: [number, number]
 }
 
@@ -238,8 +258,10 @@ export interface ModelData {
   materials: MaterialData[]
   animations: AnimationData[]
   layers: AnimatorLayerData[]
-  uvDrivers: UvDriverData[]
+  shaderDrivers: ShaderPropertyDriver[]
   visDrivers: VisDriverData[]
+  /** renderer (mesh) indices per visibility group, in the game's order */
+  visibilityGroups: number[][]
   originNode: number
   clusters: number[][]
   tris: number

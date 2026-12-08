@@ -7,7 +7,8 @@ import type {
   ModelData,
   SubmeshData,
 } from '../types'
-import type { MaterialUserData } from './materialFactory'
+import type { PropertyBlock } from './propertyBlock'
+import { applyShaderProperty } from './shaderProperty'
 
 export interface RestTransform {
   pos: THREE.Vector3
@@ -27,6 +28,7 @@ export interface RuntimeMeshPartUserData {
   boneTex: THREE.DataTexture | null
   submesh: SubmeshData
   sort: SortKey
+  block: PropertyBlock
 }
 
 export interface RuntimeMesh {
@@ -39,9 +41,12 @@ export interface RuntimeMesh {
   boneTex: THREE.DataTexture | null
   boneData: Float32Array | null
   parts: THREE.Mesh<THREE.BufferGeometry, THREE.RawShaderMaterial>[]
+  /** material drivers write here, one block per renderer material slot */
+  blocks: Map<number, PropertyBlock>
   sort: SortKey
   userVisible: boolean
-  driverVisible: boolean
+  /** the renderer's enabled state in the current pose, before the viewer's own visibility toggle */
+  enabled: boolean
 }
 
 export interface ExpressionSelection {
@@ -56,13 +61,6 @@ interface ClipMeta {
 
 const ONE_KEY = new Float32Array([0])
 const IDENT = new THREE.Matrix4()
-const UV_MAP: Readonly<Record<string, string>> = {
-  ColorUVTranslate: '_ColorBase',
-  Layer1UVTranslate: '_Layer1Base',
-  Trans: '_Mask0UVTranslate',
-}
-/** ShaderProperty.PropertyType values the game writes as one texture ST vector (uvScale, translate) */
-const ST_VECTOR_TYPES: ReadonlySet<number> = new Set([2, 3, 4, 6, 7])
 const clipMetaMap = new WeakMap<THREE.AnimationClip, ClipMeta>()
 
 function createTrackInterpolant(track: THREE.KeyframeTrack): THREE.Interpolant {
@@ -163,6 +161,8 @@ export class ModelAnimationController {
   playing = true
   looping = true
   speed = 1
+  /** which visibility group is on display; the game leaves this at the first group */
+  visibilityGroupIndex = 0
 
   constructor(
     model: ModelData,
@@ -322,8 +322,7 @@ export class ModelAnimationController {
       this.mixer.update(dt * this.speed)
     }
     this.applyExpressions()
-    this.applyDrivers()
-    this.updateBones()
+    this.updatePose()
   }
 
   applyExpressions(): void {
@@ -392,72 +391,49 @@ export class ModelAnimationController {
     return Array.from(interp.evaluate(time) as ArrayLike<number>)
   }
 
-  applyDrivers(): void {
-    for (const d of this.model.uvDrivers) {
-      const node = this.nodes[d.node]
-      const mesh = this.meshes[d.mesh]
-      if (!node || !mesh) continue
-      // Unity space: ShaderProperty.Apply offsets the texture by (x * uvScale.x * 100, -y * uvScale.y * 100);
-      // the separate U / V float drivers keep +y
-      const ux = -node.position.x * 100
-      const uy = (ST_VECTOR_TYPES.has(d.propertyType) ? -node.position.y : node.position.y) * 100
-      for (const part of mesh.parts) {
-        const partUd = part.userData as RuntimeMeshPartUserData
-        if (partUd.submesh.slot !== d.slot) continue
-        const u = part.material.uniforms
-        const matUd = part.material.userData as MaterialUserData
-        const base = matUd.baseUniforms
-        if (!u || !base) continue
+  /** Brings everything derived from the node transforms up to date: material drivers, visibility, skinning */
+  private updatePose(): void {
+    this.root.updateMatrixWorld(true)
+    this.applyShaderProperties()
+    this.applyVisibility()
+    this.uploadBones()
+  }
 
-        if (d.propertyType === 0) {
-          const fm = node.name.match(/_F_(.+)$/)
-          const candidates = [fm ? `_${fm[1]}` : '', `_${d.property}`].filter(Boolean)
-          const un = candidates.find((n) => u[n] !== undefined)
-          if (un && typeof u[un].value === 'number') {
-            u[un].value = node.position.x * 100
-          }
-          continue
-        }
-
-        const isScale = /Scale$/.test(d.property)
-        const p = d.property.replace(/UVTranslate$|UVScale$/, '')
-        const candidates = [
-          UV_MAP[d.property],
-          `_${d.property}`,
-          `_${p}${isScale ? 'UVScale' : 'UVTranslate'}`,
-        ].filter((x): x is string => !!x)
-
-        for (const pre of candidates) {
-          if (u[`${pre}U`] !== undefined || u[`${pre}V`] !== undefined) {
-            if (isScale) {
-              if (u[`${pre}U`]) u[`${pre}U`].value = node.scale.x
-              if (u[`${pre}V`]) u[`${pre}V`].value = node.scale.y
-            } else {
-              const sx = d.uvScale[0] || 1
-              const sy = d.uvScale[1] || 1
-              if (u[`${pre}U`]) u[`${pre}U`].value = (base[`${pre}U`] || 0) + ux * sx
-              if (u[`${pre}V`]) u[`${pre}V`].value = (base[`${pre}V`] || 0) + uy * sy
-            }
-            break
-          }
-        }
-      }
-    }
-
-    for (const m of this.meshes) m.driverVisible = true
-    for (const d of this.model.visDrivers) {
-      const node = this.nodes[d.node]
-      const mesh = this.meshes[d.mesh]
-      if (!node || !mesh) continue
-      if (Math.abs(node.position.x) <= 0.005) mesh.driverVisible = false
-    }
-    for (const m of this.meshes) {
-      m.group.visible = m.userVisible && m.driverVisible && m.md.enabled !== false
+  /** MaterialModifier.Update: every ShaderProperty writes into the property blocks of the renderers bound to it */
+  private applyShaderProperties(): void {
+    for (const d of this.model.shaderDrivers) {
+      const block = this.meshes[d.mesh]?.blocks.get(d.slot)
+      if (block) applyShaderProperty(d, this.nodes, this.root, block)
     }
   }
 
-  updateBones(): void {
-    this.root.updateMatrixWorld(true)
+  /**
+   * Settles the renderers' enabled state for the current pose in the game's order: Update keeps exactly one
+   * visibility group on when the model has several, then UpdateRenderStates hands a renderer that has a
+   * RendererVisibility to it, whatever its group or prefab state says.
+   */
+  private applyVisibility(): void {
+    for (const m of this.meshes) m.enabled = m.md.enabled !== false
+    const groups = this.model.visibilityGroups
+    if (groups.length >= 2) {
+      this.visibilityGroupIndex = Math.min(Math.max(this.visibilityGroupIndex, 0), groups.length - 1)
+      groups.forEach((list, g) => {
+        for (const mi of list) {
+          const m = this.meshes[mi]
+          if (m) m.enabled = g === this.visibilityGroupIndex
+        }
+      })
+    }
+    for (const d of this.model.visDrivers) {
+      const node = this.nodes[d.node]
+      const mesh = this.meshes[d.mesh]
+      if (node && mesh) mesh.enabled = Math.abs(node.position.x) >= 0.005
+    }
+    for (const m of this.meshes) m.group.visible = m.userVisible && m.enabled
+  }
+
+  /** Writes the bone matrices of the current pose into the skinning textures */
+  private uploadBones(): void {
     for (const m of this.meshes) {
       if (!m.skin || !m.boneData || !m.boneTex) continue
       const { bones, inv } = m.skin
@@ -524,13 +500,11 @@ export class ModelAnimationController {
     for (let i = 0; i < count; i++) {
       // stay short of the end so a non-looping clip never finishes (and pauses) while being sampled
       this.mixer.setTime(clip ? (i * clip.duration) / count : 0)
-      this.applyDrivers()
-      this.updateBones()
+      this.updatePose()
       this.measureBounds(box)
     }
     this.mixer.setTime(0)
-    this.applyDrivers()
-    this.updateBones()
+    this.updatePose()
     return box
   }
 }

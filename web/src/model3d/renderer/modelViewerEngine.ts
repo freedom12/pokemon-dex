@@ -27,6 +27,7 @@ import {
   type MaterialUserData,
 } from './materialFactory'
 import { prepareShader } from './shaderPatcher'
+import { PropertyBlock } from './propertyBlock'
 
 interface Disposable {
   dispose(): void
@@ -376,6 +377,7 @@ export class ModelViewerEngine {
       }
       u.u_skinned.value = d.skinned ? 1 : 0
       u.u_boneTex.value = d.boneTex || this.defaults.black
+      d.block.apply(u)
       meshObj.material.uniformsNeedUpdate = true
     }
 
@@ -434,6 +436,7 @@ export class ModelViewerEngine {
       }
 
       const parts: THREE.Mesh<THREE.BufferGeometry, THREE.RawShaderMaterial>[] = []
+      const blocks = new Map<number, PropertyBlock>()
       const sort: SortKey = {
         anchor: (md.rootBone >= 0 ? nodes[md.rootBone] : nodes[md.node]) || root,
         center: new THREE.Vector3().fromArray(md.sortCenter || [0, 0, 0]),
@@ -454,6 +457,12 @@ export class ModelViewerEngine {
         g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6)
         disposables.push(g)
 
+        let block = blocks.get(sm.slot)
+        if (!block) {
+          block = new PropertyBlock()
+          blocks.set(sm.slot, block)
+        }
+
         const passes = sm.material >= 0 ? matPasses[sm.material] : []
         passes.forEach((mat, pi) => {
           const mesh = new THREE.Mesh(g, mat)
@@ -466,6 +475,7 @@ export class ModelViewerEngine {
             boneTex,
             submesh: sm,
             sort,
+            block,
           }
           mesh.userData = partUd
           mesh.onBeforeRender = (renderer, _scene, cam) => {
@@ -485,9 +495,10 @@ export class ModelViewerEngine {
         boneTex,
         boneData,
         parts,
+        blocks,
         sort,
         userVisible: true,
-        driverVisible: true,
+        enabled: true,
       }
     })
 
@@ -658,6 +669,12 @@ export class ModelViewerEngine {
     } else {
       this.current.anim.setExpression(layerIndex, { clip: clipIndex, time: stepTime + 1e-4 })
     }
+  }
+
+  /** Shows another of the model's visibility groups, such as Alcremie's sweets; takes effect on the next frame.
+   *  Models without several groups ignore it. */
+  setVisibilityGroup(index: number): void {
+    if (this.current) this.current.anim.visibilityGroupIndex = index
   }
 
   setBackgroundColor(hex: string): void {

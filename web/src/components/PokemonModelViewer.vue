@@ -166,6 +166,8 @@ const props = defineProps<{
   initialShowGrid?: boolean
   /** 默认相机正对模型正面平视，而不是略带俯角的 3/4 视角 */
   frontView?: boolean
+  /** 显示模型的哪一组可选部件（如霜奶仙的糖饰）；游戏里始终是第 0 组 */
+  visibilityGroup?: number
 }>()
 
 const emit = defineEmits<{
@@ -204,6 +206,7 @@ async function loadCurrentModel(name: string) {
     expressions.value = info.expressions
     for (const key of Object.keys(exprValues)) delete exprValues[Number(key)]
     for (const ch of info.expressions) exprValues[ch.layerIndex] = -1
+    engine.setVisibilityGroup(props.visibilityGroup ?? 0)
     selectedClip.value = info.defaultClipIndex
     playing.value = true
     engine.setPlaying(true)
@@ -298,6 +301,12 @@ watch(
     if (name !== prevName) loadCurrentModel(name)
     else if (view !== prevView) engine.setModelView(view ?? null)
   },
+)
+
+// 同一个模型换一组部件不需要重新加载
+watch(
+  () => props.visibilityGroup,
+  (group) => engine?.setVisibilityGroup(group ?? 0),
 )
 
 onBeforeUnmount(() => {

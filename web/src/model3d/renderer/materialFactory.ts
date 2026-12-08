@@ -179,7 +179,6 @@ export interface MaterialUserData {
   queue: number
   matIndex: number
   src: MaterialData
-  baseUniforms: Record<string, number>
 }
 
 export function buildUnityMaterial(
@@ -280,11 +279,7 @@ export function buildUnityMaterial(
   const queue = m.queue > 0 ? m.queue : p.queue > 0 ? p.queue : opaque ? 2000 : 3000
   mat.transparent = queue >= 2450 || !opaque
 
-  const baseUniforms: Record<string, number> = {}
-  for (const [k, u] of Object.entries(uniforms)) {
-    if (typeof u.value === 'number') baseUniforms[k] = u.value
-  }
-  const userData: MaterialUserData = { queue, matIndex, src: m, baseUniforms }
+  const userData: MaterialUserData = { queue, matIndex, src: m }
   mat.userData = userData
   return mat
 }
