@@ -28,6 +28,7 @@ import {
 } from './materialFactory'
 import { prepareShader } from './shaderPatcher'
 import { PropertyBlock } from './propertyBlock'
+import { RenderPriority } from './renderPriority'
 
 interface Disposable {
   dispose(): void
@@ -38,6 +39,8 @@ interface ActiveModelRuntime {
   root: THREE.Group
   anim: ModelAnimationController
   originNode: THREE.Bone | null
+  /** far to near distances of the transparent renderers, with the game's cluster order */
+  priority: RenderPriority
   disposables: Disposable[]
   /** Extent over the whole default clip, measured once so the default camera never depends on the current frame */
   bounds: THREE.Box3
@@ -85,7 +88,6 @@ export class ModelViewerEngine {
   private readonly tmpW2O = new THREE.Matrix4()
   private readonly tmpOrig = new THREE.Matrix4()
   private readonly tmpSize = new THREE.Vector2()
-  private readonly sortVec = new THREE.Vector3()
 
   private readonly lightState = {
     localDir: new THREE.Vector3(0.5, 0.6, 0.6).normalize(),
@@ -157,13 +159,10 @@ export class ModelViewerEngine {
 
     this.defaults = createDefaultTextures()
 
-    // Unity-style transparent draw sorting by renderer bounds center
+    // Unity-style transparent draw sorting: render queue, then far to near by the distances RenderPriority assigns
     this.scene.onBeforeRender = (_r, _s, cam) => {
-      if (!this.current) return
-      for (const m of this.current.anim.meshes) {
-        this.sortVec.copy(m.sort.center).applyMatrix4(m.sort.anchor.matrixWorld)
-        m.sort.dist = this.sortVec.distanceToSquared(cam.position)
-      }
+      const cur = this.current
+      if (cur) cur.priority.update(cur.anim.meshes, cam)
     }
 
     this.renderer.setTransparentSort((a, b) => {
@@ -317,6 +316,10 @@ export class ModelViewerEngine {
       setMatUniform(u.hlslcc_mtx4x4unity_ObjectToWorld, o2w)
       if (u.hlslcc_mtx4x4unity_WorldToObject) {
         setMatUniform(u.hlslcc_mtx4x4unity_WorldToObject, this.tmpW2O.copy(o2w).invert())
+      }
+      // Unity passes (1, 1, 1, 1), with w = -1 on a mirrored transform; MT/Bump scales the bitangent by w
+      if (u.unity_WorldTransformParams) {
+        ;(u.unity_WorldTransformParams.value as THREE.Vector4).set(1, 1, 1, o2w.determinant() < 0 ? -1 : 1)
       }
       setMatUniform(
         u.hlslcc_mtx4x4unity_MatrixVP,
@@ -502,17 +505,9 @@ export class ModelViewerEngine {
       }
     })
 
-    // Author-specified transparent cluster ordering
-    for (const list of model.clusters || []) {
-      list.forEach((mi, k) => {
-        const m = meshes[mi]
-        if (!m) return
-        for (const part of m.parts) part.renderOrder = 30000 + k
-      })
-    }
-
     const clips = model.animations.map((a) => buildThreeClip(a, bin, nodes))
     const anim = new ModelAnimationController(model, root, nodes, meshes, clips)
+    const priority = new RenderPriority(model.clusters, nodes)
 
     this.clearModel()
     this.scene.add(root)
@@ -526,6 +521,7 @@ export class ModelViewerEngine {
       name: model.name,
       root,
       anim,
+      priority,
       originNode: model.originNode >= 0 ? nodes[model.originNode] : null,
       disposables,
       bounds,

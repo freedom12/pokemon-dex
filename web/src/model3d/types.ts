@@ -263,8 +263,15 @@ export interface ModelData {
   /** renderer (mesh) indices per visibility group, in the game's order */
   visibilityGroups: number[][]
   originNode: number
-  clusters: number[][]
+  clusters: TransparentClusterData[]
   tris: number
+}
+
+/** One TransparentCluster of MitakePrefabEntity: RenderPriorityController draws the clusters far to near by node,
+ *  the renderers of each in array order (see renderer/renderPriority) */
+export interface TransparentClusterData {
+  node: number
+  renderers: number[]
 }
 
 export interface BuiltModel {

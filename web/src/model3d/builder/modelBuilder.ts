@@ -17,6 +17,7 @@ import type {
   SkinData,
   SubmeshData,
   TextureInfo,
+  TransparentClusterData,
   UnityPPtr,
   ShaderPropertyDriver,
   VisDriverData,
@@ -152,6 +153,7 @@ interface UnityMonoBehaviourAsset {
     renderers?: UnityPPtr[]
   }>
   _transparentClusters?: Array<{
+    node?: UnityPPtr
     renderers?: UnityPPtr[]
   }>
   layers?: Array<{
@@ -585,7 +587,7 @@ export async function buildModel(
   const visDrivers: VisDriverData[] = []
   const visibilityGroups: number[][] = []
   const pendingLayers: PendingLayer[] = []
-  const clusters: number[][] = []
+  const clusters: TransparentClusterData[] = []
   const clipStateName = new Map<string, string>()
   let originNode = -1
 
@@ -638,6 +640,7 @@ export async function buildModel(
       }
       visibilityGroups.push(list)
     }
+    // the game registers a cluster when its renderer list is not empty; one renderer is enough
     for (const c of t._transparentClusters || []) {
       const list: number[] = []
       for (const rp of c.renderers || []) {
@@ -645,7 +648,7 @@ export async function buildModel(
         const mi = rO ? rendererIndex.get(keyOf(rO)) : undefined
         if (mi !== undefined) list.push(mi)
       }
-      if (list.length > 1) clusters.push(list)
+      if (list.length) clusters.push({ node: nodeForTransform(o, c.node) ?? -1, renderers: list })
     }
     for (const L of t.layers || []) {
       const states = (L.states || []).map((st) => {
