@@ -61,6 +61,8 @@ const UV_MAP: Readonly<Record<string, string>> = {
   Layer1UVTranslate: '_Layer1Base',
   Trans: '_Mask0UVTranslate',
 }
+/** ShaderProperty.PropertyType values the game writes as one texture ST vector (uvScale, translate) */
+const ST_VECTOR_TYPES: ReadonlySet<number> = new Set([2, 3, 4, 6, 7])
 const clipMetaMap = new WeakMap<THREE.AnimationClip, ClipMeta>()
 
 function createTrackInterpolant(track: THREE.KeyframeTrack): THREE.Interpolant {
@@ -150,6 +152,7 @@ export class ModelAnimationController {
   private readonly expressions = new Map<number, ExpressionSelection>()
   private readonly tmpMat = new THREE.Matrix4()
   private readonly nodeByUuid = new Map<string, THREE.Bone>()
+  private readonly trackInterpolants = new WeakMap<THREE.KeyframeTrack, THREE.Interpolant>()
   private readonly boundsPoint = new THREE.Vector3()
   private readonly boundsSkinned = new THREE.Vector3()
   private readonly boundsWeighted = new THREE.Vector3()
@@ -233,24 +236,10 @@ export class ModelAnimationController {
         const meta = clipMetaMap.get(clip)
         if (!meta) continue
         const src = meta.src
+        // The game reads these clips as lookup tables: pattern i shows the pose at (i - 1) / 3 s
+        const count = Math.round(src.duration * 3)
         const steps: number[] = []
-        const dt = src.duration / Math.max(1, src.frames - 1)
-        let last: string | null = null
-        for (let f = 0; f < src.frames; f++) {
-          const t = f * dt
-          const sig = clip.tracks
-            .map((tr) => {
-              const vals = createTrackInterpolant(tr).evaluate(t) as ArrayLike<number>
-              return Array.from(vals)
-                .map((x) => x.toFixed(4))
-                .join(',')
-            })
-            .join('|')
-          if (sig !== last) {
-            steps.push(t)
-            last = sig
-          }
-        }
+        for (let k = 0; k < count; k++) steps.push(k / 3)
         if (steps.length > 0) {
           channels.push({
             layerIndex: L.index,
@@ -312,6 +301,10 @@ export class ModelAnimationController {
   }
 
   setExpression(layerIndex: number, selection: ExpressionSelection | null): void {
+    const prev = this.expressions.get(layerIndex)
+    if (prev && (!selection || prev.clip !== selection.clip)) {
+      this.restoreExpressionNodes(this.clips[prev.clip])
+    }
     if (!selection) {
       this.expressions.delete(layerIndex)
     } else {
@@ -320,6 +313,7 @@ export class ModelAnimationController {
   }
 
   clearExpressions(): void {
+    for (const sel of this.expressions.values()) this.restoreExpressionNodes(this.clips[sel.clip])
     this.expressions.clear()
   }
 
@@ -354,13 +348,59 @@ export class ModelAnimationController {
     }
   }
 
+  /**
+   * Hands the nodes an expression clip was overriding back to the animation: the game does this by dropping the
+   * layer weight to 0. The mixer only writes a node when its value changes, so the value the base / always-on
+   * layers hold right now has to be written here, otherwise the node keeps the last expression pose.
+   */
+  private restoreExpressionNodes(clip: THREE.AnimationClip | undefined): void {
+    if (!clip) return
+    const loops = this.getLoopLayerClips()
+      .filter((k) => k !== this.clipIndex)
+      .map((k) => this.mixer.existingAction(this.clips[k]))
+      .filter((a): a is THREE.AnimationAction => !!a)
+    for (const tr of clip.tracks) {
+      const dot = tr.name.indexOf('.')
+      const node = this.nodeByUuid.get(tr.name.slice(0, dot))
+      if (!node) continue
+      const prop = tr.name.slice(dot + 1)
+      const target = (node as unknown as Record<string, THREE.Vector3 | THREE.Quaternion>)[prop]
+      // same precedence as playClip: an always-on layer wins over the clip that is playing
+      const owner = loops.find((a) => a.getClip().tracks.some((t) => t.name === tr.name)) ?? this.action
+      const value = owner ? this.trackValueAt(owner, tr.name) : null
+      if (value) {
+        target.fromArray(value)
+      } else {
+        const rest = node.userData.rest as RestTransform | undefined
+        const key = prop === 'quaternion' ? 'rot' : prop === 'scale' ? 'scl' : 'pos'
+        const v = rest?.[key]
+        if (v) target.fromArray(v.toArray())
+      }
+    }
+  }
+
+  private trackValueAt(action: THREE.AnimationAction, name: string): number[] | null {
+    const clip = action.getClip()
+    const track = clip.tracks.find((t) => t.name === name)
+    if (!track) return null
+    let interp = this.trackInterpolants.get(track)
+    if (!interp) {
+      interp = createTrackInterpolant(track)
+      this.trackInterpolants.set(track, interp)
+    }
+    const time = action.loop === THREE.LoopRepeat ? action.time % clip.duration : action.time
+    return Array.from(interp.evaluate(time) as ArrayLike<number>)
+  }
+
   applyDrivers(): void {
     for (const d of this.model.uvDrivers) {
       const node = this.nodes[d.node]
       const mesh = this.meshes[d.mesh]
       if (!node || !mesh) continue
+      // Unity space: ShaderProperty.Apply offsets the texture by (x * uvScale.x * 100, -y * uvScale.y * 100);
+      // the separate U / V float drivers keep +y
       const ux = -node.position.x * 100
-      const uy = node.position.y * 100
+      const uy = (ST_VECTOR_TYPES.has(d.propertyType) ? -node.position.y : node.position.y) * 100
       for (const part of mesh.parts) {
         const partUd = part.userData as RuntimeMeshPartUserData
         if (partUd.submesh.slot !== d.slot) continue
