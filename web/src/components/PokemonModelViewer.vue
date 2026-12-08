@@ -95,7 +95,7 @@
       <div class="setting-group">
         <div class="setting-title">光照</div>
         <div class="setting-row">
-          <label>光照强度</label>
+          <label>明暗对比</label>
           <input
             v-model.number="lightCoef"
             type="range"

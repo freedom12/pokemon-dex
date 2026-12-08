@@ -257,6 +257,7 @@ export interface BuiltModel {
 export interface LightingSettings {
   azimuth: number
   elevation: number
+  /** Weight of the toon shadow in the game's shader (`_GlobalLightCoefficient`): 0 leaves the flat base colour, 1 gives unlit faces the full shadow tint. Not a brightness */
   coefficient: number
   antiGlare: number
   color: string
