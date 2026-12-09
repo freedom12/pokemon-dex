@@ -133,11 +133,11 @@ const NO_ST: [number, number, number, number] = [1, 1, 0, 0]
 
 /**
  * The UV transform a slot is sampled with, read off the shader programs. In the Standard shaders every slot takes
- * the colour map's coordinates, `uv[_ColorMapUvIndex] * _Col0Tex_ST + _ColorBaseU/V` — the emission mask too,
- * unless `_SwitchEmissionMaskTexUV` sends it to layer 1 — although the material stores its own scale / offset for
- * each slot; `_L1Col0Tex` has its own. The sphere map is not sampled by mesh UVs. Fire, smoke, parallax height and
- * displacement maps use their own `_ST` on their own UV set (fire and smoke scroll theirs). A slot the pass's shader
- * does not declare gives null.
+ * the colour map's coordinates, `uv[_ColorMapUvIndex] * _Col0Tex_ST + _ColorBaseU/V` — the emission maps too unless
+ * their switch sends them to layer 1 — although the material stores its own scale / offset for each slot;
+ * `_L1Col0Tex` has its own. The sphere map is not sampled by mesh UVs. Fire, smoke, parallax height and displacement
+ * maps use their own `_ST` on their own UV set (fire and smoke scroll theirs). A slot the pass's shader does not
+ * declare gives null.
  */
 function slotUvTransform(slot: string, v: PassValues): UvTransform | null {
   // uv * st + offset, per axis
@@ -151,6 +151,12 @@ function slotUvTransform(slot: string, v: PassValues): UvTransform | null {
   })
   const colour = () => sampled('_ColorMapUvIndex', '_Col0Tex_ST', '_ColorBaseU', '_ColorBaseV')
   const layer1 = () => sampled('_Layer1UvIndex', '_L1Col0Tex_ST', '_Layer1BaseU', '_Layer1BaseV')
+  // the emission maps switch to layer 1 at 0.5: each by its own switch where the shader has one (the colour map's
+  // only in StandardGen9), otherwise by the mask's
+  const emission = (own: string) => {
+    const sw = v.float(own) ?? v.float('_SwitchEmissionMaskTexUV') ?? 0
+    return sw < 0.5 ? colour() : layer1()
+  }
 
   switch (slot) {
     case '_Col0Tex':
@@ -159,10 +165,7 @@ function slotUvTransform(slot: string, v: PassValues): UvTransform | null {
       return layer1()
     case '_EmissionMaskTex':
     case '_EmissionColorTex':
-      return (v.float(slot === '_EmissionMaskTex' ? '_SwitchEmissionMaskTexUV' : '_SwitchEmissionColorTexUV') ?? 0) <
-        0.5
-        ? colour()
-        : layer1()
+      return emission(slot === '_EmissionMaskTex' ? '_SwitchEmissionMaskTexUV' : '_SwitchEmissionColorTexUV')
     case '_SphereMapTex':
       return null
     case '_GourndEffectMaskTex': {
