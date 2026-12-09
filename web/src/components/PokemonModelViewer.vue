@@ -204,7 +204,7 @@ const autoRotate = ref(false)
 const showGrid = ref(props.initialShowGrid ?? false)
 const showSkeleton = ref(false)
 const showSettings = ref(false)
-const lightCoef = ref(0.6)
+const lightCoef = ref(0.5)
 const followCamera = ref(true)
 
 /** 选中的视角；用户自己拖动模型后不再高亮 */
