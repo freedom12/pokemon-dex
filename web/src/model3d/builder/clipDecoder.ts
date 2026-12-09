@@ -38,6 +38,7 @@ export interface UnityAnimationClipAsset {
     time: number
     functionName: string
     data?: string
+    intParameter?: number
   }>
 }
 
@@ -219,6 +220,7 @@ export function decodeClip(
     time: e.time,
     fn: e.functionName,
     data: e.data || '',
+    int: e.intParameter ?? 0,
   }))
 
   return { duration: dur, frames: nf, loop: !!mc.m_LoopTime, tracks, events }

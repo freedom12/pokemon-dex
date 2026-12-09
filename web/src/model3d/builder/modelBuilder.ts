@@ -156,6 +156,7 @@ interface UnityMonoBehaviourAsset {
     node?: UnityPPtr
     renderers?: UnityPPtr[]
   }>
+  _loopLayerIndex?: number
   layers?: Array<{
     layerName: string
     layerIndex: number
@@ -590,6 +591,7 @@ export async function buildModel(
   const clusters: TransparentClusterData[] = []
   const clipStateName = new Map<string, string>()
   let originNode = -1
+  let loopLayerIndex = -1
 
   for (const o of objs) {
     if (o.classID !== CID.MonoBehaviour) continue
@@ -624,6 +626,7 @@ export async function buildModel(
       const on = nodeForTransform(o, t._orginTransform)
       if (on !== undefined) originNode = on
     }
+    if (typeof t._loopLayerIndex === 'number') loopLayerIndex = t._loopLayerIndex
     for (const rv of t._rendererVisibilities || []) {
       const n = nodeForTransform(o, rv.transform)
       const rO = resolve(o, rv.renderer)
@@ -726,7 +729,7 @@ export async function buildModel(
   }))
 
   const model: ModelData = {
-    version: 6,
+    version: 7,
     name: entry.name,
     group: entry.group,
     nodes,
@@ -734,6 +737,7 @@ export async function buildModel(
     materials,
     animations,
     layers,
+    loopLayerIndex,
     shaderDrivers,
     visDrivers,
     visibilityGroups,

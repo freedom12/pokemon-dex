@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import type {
   AnimationData,
+  AnimationEventData,
   AnimationItemInfo,
   ExpressionChannelInfo,
   MeshData,
@@ -57,6 +58,30 @@ export interface ExpressionSelection {
 interface ClipMeta {
   loop: boolean
   src: AnimationData
+}
+
+type NodeProp = 'position' | 'quaternion' | 'scale'
+
+/** One track of the loop layer: the node property it drives, and the base clip's track for that property */
+interface LoopTrack {
+  node: THREE.Bone
+  prop: NodeProp
+  interp: THREE.Interpolant
+  /** The track of the clip on the base layer that drives the same property; null when that clip leaves it alone */
+  below: THREE.Interpolant | null
+}
+
+/**
+ * The animator layer MitakePrefabEntity._loopLayerIndex points at. Its clip keeps running whatever the layer's
+ * weight is, and AK_PartsSkel01 events switch that weight (MitakePrefabEntity.AK_PartsSkel01).
+ */
+interface LoopLayer {
+  clip: number
+  events: AnimationEventData[]
+  tracks: LoopTrack[]
+  weight: number
+  /** the clip's own clock, seconds */
+  time: number
 }
 
 const ONE_KEY = new Float32Array([0])
@@ -151,10 +176,16 @@ export class ModelAnimationController {
   private readonly tmpMat = new THREE.Matrix4()
   private readonly nodeByUuid = new Map<string, THREE.Bone>()
   private readonly trackInterpolants = new WeakMap<THREE.KeyframeTrack, THREE.Interpolant>()
+  private readonly loopTracks = new Map<string, LoopTrack>()
   private readonly boundsPoint = new THREE.Vector3()
   private readonly boundsSkinned = new THREE.Vector3()
   private readonly boundsWeighted = new THREE.Vector3()
   private readonly boundsMatrix = new THREE.Matrix4()
+
+  private loop: LoopLayer | null = null
+  /** false until the base clip / the loop clip has run its first frame, whose events at time 0 still count */
+  private mainStarted = false
+  private loopStarted = false
 
   action: THREE.AnimationAction | null = null
   clipIndex = -1
@@ -178,16 +209,28 @@ export class ModelAnimationController {
     this.clips = clips
     this.mixer = new THREE.AnimationMixer(root)
     for (const node of nodes) this.nodeByUuid.set(node.uuid, node)
-  }
 
-  private getLoopLayerClips(): number[] {
-    const out: number[] = []
-    for (const L of this.model.layers) {
-      if (L.index === 0 || !(L.weight > 0)) continue
-      const st = L.states.find((s) => s.name === L.default) || L.states[0]
-      if (st && st.clip >= 0) out.push(st.clip)
+    const layer =
+      model.layers.find((l) => l.index === model.loopLayerIndex) ??
+      model.layers.find((l) => l.index !== 0 && l.weight > 0)
+    const state = layer ? layer.states.find((s) => s.name === layer.default) || layer.states[0] : undefined
+    const clipIndex = state && state.clip >= 0 ? state.clip : -1
+    const clip = this.clips[clipIndex]
+    if (layer && clip) {
+      const tracks: LoopTrack[] = []
+      for (const tr of clip.tracks) {
+        const dot = tr.name.indexOf('.')
+        const node = this.nodeByUuid.get(tr.name.slice(0, dot))
+        const prop = tr.name.slice(dot + 1)
+        if (node && (prop === 'position' || prop === 'quaternion' || prop === 'scale')) {
+          const t: LoopTrack = { node, prop, interp: createTrackInterpolant(tr), below: null }
+          tracks.push(t)
+          this.loopTracks.set(tr.name, t)
+        }
+      }
+      // the layer starts at its default weight, where Refresh connects it to the layer mixer
+      this.loop = { clip: clipIndex, events: clipMetaMap.get(clip)?.src.events ?? [], tracks, weight: layer.weight, time: 0 }
     }
-    return out
   }
 
   getOrderedAnimations(): AnimationItemInfo[] {
@@ -263,41 +306,42 @@ export class ModelAnimationController {
     }
   }
 
+  /**
+   * Plays a clip on the base layer. The loop layer is left alone: as in the game it keeps its weight and its
+   * phase across clip changes, and the new clip's events take it from there.
+   */
   playClip(index: number): void {
     this.mixer.stopAllAction()
     this.resetPose()
     this.clipIndex = index
     this.action = null
+    this.mainStarted = false
 
-    const loops = this.getLoopLayerClips()
-    const overridden = new Set(loops.flatMap((k) => this.clips[k].tracks.map((t) => t.name)))
-    for (const k of loops) {
-      if (k === index) continue
-      const la = this.mixer.clipAction(this.clips[k])
-      la.setLoop(THREE.LoopRepeat, Infinity)
-      la.play()
-    }
-
-    if (index >= 0 && this.clips[index]) {
-      let clip = this.clips[index]
-      if (overridden.size && !loops.includes(index)) {
+    const full = index >= 0 ? this.clips[index] : undefined
+    if (!full) return
+    const loop = this.loop
+    let clip = full
+    if (loop) {
+      // while the loop layer is on, its clip wins on the nodes it drives, so the base clip plays without them
+      const owned = new Set(this.clips[loop.clip].tracks.map((t) => t.name))
+      for (const t of loop.tracks) {
+        const tr = full.tracks.find((x) => x.name === `${t.node.uuid}.${t.prop}`)
+        t.below = tr ? createTrackInterpolant(tr) : null
+      }
+      if (owned.size) {
         let filtered = this.filteredClips.get(index)
         if (!filtered) {
-          filtered = new THREE.AnimationClip(
-            clip.name,
-            clip.duration,
-            clip.tracks.filter((t) => !overridden.has(t.name)),
-          )
+          filtered = new THREE.AnimationClip(full.name, full.duration, full.tracks.filter((t) => !owned.has(t.name)))
           this.filteredClips.set(index, filtered)
         }
         clip = filtered
       }
-      const act = this.mixer.clipAction(clip)
-      act.setLoop(this.looping ? THREE.LoopRepeat : THREE.LoopOnce, Infinity)
-      act.clampWhenFinished = true
-      act.play()
-      this.action = act
     }
+    const act = this.mixer.clipAction(clip)
+    act.setLoop(this.looping ? THREE.LoopRepeat : THREE.LoopOnce, Infinity)
+    act.clampWhenFinished = true
+    act.play()
+    this.action = act
   }
 
   setExpression(layerIndex: number, selection: ExpressionSelection | null): void {
@@ -319,10 +363,91 @@ export class ModelAnimationController {
 
   update(dt: number): void {
     if (this.playing) {
-      this.mixer.update(dt * this.speed)
+      const step = dt * this.speed
+      const from = this.mainStarted && this.action ? this.action.time : -1
+      this.mixer.update(step)
+      this.mainStarted = true
+      if (this.action) this.passEvents(this.mainEvents(), this.action.getClip().duration, from, this.action.time)
+      this.advanceLoop(step)
     }
+    this.applyLoopLayer()
     this.applyExpressions()
     this.updatePose()
+  }
+
+  private mainEvents(): AnimationEventData[] {
+    const c = this.clips[this.clipIndex]
+    return (c && clipMetaMap.get(c)?.src.events) || []
+  }
+
+  /**
+   * Runs the events a playhead passed since `from`. One that wrapped round fires the rest of the clip and then
+   * its start, so the events at time 0 go off on every cycle of a looping clip.
+   */
+  private passEvents(events: AnimationEventData[], duration: number, from: number, to: number): void {
+    if (to < from) {
+      for (const e of events) if (e.time > from && e.time <= duration) this.runEvent(e)
+      for (const e of events) if (e.time <= to) this.runEvent(e)
+    } else {
+      for (const e of events) if (e.time > from && e.time <= to) this.runEvent(e)
+    }
+  }
+
+  /** MitakePrefabEntity has empty handlers for every other event its clips carry (effects, physics) */
+  private runEvent(e: AnimationEventData): void {
+    const loop = this.loop
+    if (e.fn !== 'AK_PartsSkel01' || !loop) return
+    const value = e.int ?? 0
+    // the game leaves the layer alone while the weight already is that value
+    if (Math.trunc(loop.weight) === value) return
+    loop.weight = value
+    // turning it on also rewinds the clip, and the pose is evaluated at once
+    if (value === 1) loop.time = 0
+  }
+
+  /** The loop clip's clock moves with the base clip whether the layer is on or off, and its own events fire too */
+  private advanceLoop(step: number): void {
+    const loop = this.loop
+    if (!loop) return
+    const duration = this.clips[loop.clip].duration
+    const from = this.loopStarted ? loop.time : -1
+    loop.time = duration > 0 ? (loop.time + step) % duration : 0
+    this.loopStarted = true
+    this.passEvents(loop.events, duration, from, loop.time)
+  }
+
+  /**
+   * Puts the loop layer over the base clip: on, its clip drives the nodes it animates; off, the base clip's own
+   * track shows through, or the rest pose where the base clip leaves that node alone. The mixer is not trusted
+   * with these nodes: it only writes a node whose blended value changed.
+   */
+  private applyLoopLayer(): void {
+    const loop = this.loop
+    if (!loop) return
+    const time = this.actionLoopTime()
+    for (const t of loop.tracks) {
+      const v = loop.weight > 0 ? t.interp.evaluate(loop.time) : t.below && this.action ? t.below.evaluate(time) : null
+      if (v) this.writeNode(t.node, t.prop, v)
+      else this.restNode(t.node, t.prop)
+    }
+  }
+
+  private actionLoopTime(): number {
+    const a = this.action
+    if (!a) return 0
+    const duration = a.getClip().duration
+    return a.loop === THREE.LoopRepeat && duration > 0 ? a.time % duration : a.time
+  }
+
+  private writeNode(node: THREE.Bone, prop: NodeProp, v: ArrayLike<number>): void {
+    ;(node as unknown as Record<string, THREE.Vector3 | THREE.Quaternion>)[prop].fromArray(v)
+  }
+
+  private restNode(node: THREE.Bone, prop: NodeProp): void {
+    const rest = node.userData.rest as RestTransform | undefined
+    const key = prop === 'quaternion' ? 'rot' : prop === 'scale' ? 'scl' : 'pos'
+    const v = rest?.[key]
+    if (v) this.writeNode(node, prop, v.toArray())
   }
 
   applyExpressions(): void {
@@ -354,28 +479,28 @@ export class ModelAnimationController {
    */
   private restoreExpressionNodes(clip: THREE.AnimationClip | undefined): void {
     if (!clip) return
-    const loops = this.getLoopLayerClips()
-      .filter((k) => k !== this.clipIndex)
-      .map((k) => this.mixer.existingAction(this.clips[k]))
-      .filter((a): a is THREE.AnimationAction => !!a)
     for (const tr of clip.tracks) {
       const dot = tr.name.indexOf('.')
       const node = this.nodeByUuid.get(tr.name.slice(0, dot))
       if (!node) continue
-      const prop = tr.name.slice(dot + 1)
-      const target = (node as unknown as Record<string, THREE.Vector3 | THREE.Quaternion>)[prop]
-      // same precedence as playClip: an always-on layer wins over the clip that is playing
-      const owner = loops.find((a) => a.getClip().tracks.some((t) => t.name === tr.name)) ?? this.action
-      const value = owner ? this.trackValueAt(owner, tr.name) : null
+      const prop = tr.name.slice(dot + 1) as NodeProp
+      const value = this.valueUnderExpressions(tr.name)
       if (value) {
-        target.fromArray(value)
+        this.writeNode(node, prop, value)
       } else {
-        const rest = node.userData.rest as RestTransform | undefined
-        const key = prop === 'quaternion' ? 'rot' : prop === 'scale' ? 'scl' : 'pos'
-        const v = rest?.[key]
-        if (v) target.fromArray(v.toArray())
+        this.restNode(node, prop)
       }
     }
+  }
+
+  /** What the base and loop layers hold for a node property right now; null when neither animates it */
+  private valueUnderExpressions(name: string): ArrayLike<number> | null {
+    const t = this.loopTracks.get(name)
+    const loop = this.loop
+    if (t && loop) {
+      return loop.weight > 0 ? t.interp.evaluate(loop.time) : t.below && this.action ? t.below.evaluate(this.actionLoopTime()) : null
+    }
+    return this.action ? this.trackValueAt(this.action, name) : null
   }
 
   private trackValueAt(action: THREE.AnimationAction, name: string): number[] | null {
@@ -497,13 +622,38 @@ export class ModelAnimationController {
     const box = new THREE.Box3()
     const clip = this.action ? this.clips[this.clipIndex] : null
     const count = clip ? Math.max(1, samples) : 1
+    // the samples move the clip like running frames do, so its events fire and the loop layer follows
+    const loop = this.loop
+    const savedWeight = loop ? loop.weight : 0
+    const savedTime = loop ? loop.time : 0
+    const wasStarted = this.mainStarted
+    const wasLoopStarted = this.loopStarted
+    this.mainStarted = false
+    this.loopStarted = false
+    let prev = 0
     for (let i = 0; i < count; i++) {
       // stay short of the end so a non-looping clip never finishes (and pauses) while being sampled
-      this.mixer.setTime(clip ? (i * clip.duration) / count : 0)
+      const t = clip ? (i * clip.duration) / count : 0
+      const from = this.mainStarted && this.action ? this.action.time : -1
+      this.mixer.setTime(t)
+      this.mainStarted = true
+      if (this.action) this.passEvents(this.mainEvents(), this.action.getClip().duration, from, this.action.time)
+      this.advanceLoop(Math.max(0, t - prev))
+      prev = t
+      this.applyLoopLayer()
+      this.applyExpressions()
       this.updatePose()
       this.measureBounds(box)
     }
     this.mixer.setTime(0)
+    if (loop) {
+      loop.weight = savedWeight
+      loop.time = savedTime
+    }
+    this.mainStarted = wasStarted
+    this.loopStarted = wasLoopStarted
+    this.applyLoopLayer()
+    this.applyExpressions()
     this.updatePose()
     return box
   }

@@ -237,6 +237,8 @@ export interface AnimationEventData {
   time: number
   fn: string
   data: string
+  /** intParameter: the value the clip passes to the game's event handler */
+  int?: number
 }
 
 export interface AnimationData {
@@ -262,6 +264,8 @@ export interface ModelData {
   visDrivers: VisDriverData[]
   /** renderer (mesh) indices per visibility group, in the game's order */
   visibilityGroups: number[][]
+  /** The animator layer whose weight the clips switch with AK_PartsSkel01 events (MitakePrefabEntity._loopLayerIndex); -1 when the model has none */
+  loopLayerIndex: number
   originNode: number
   clusters: TransparentClusterData[]
   tris: number
@@ -288,6 +292,7 @@ export interface LightingSettings {
   elevation: number
   /** Weight of the toon shadow in the game's shader (`_GlobalLightCoefficient`): 0 leaves the flat base colour, 1 gives unlit faces the full shadow tint. Not a brightness */
   coefficient: number
+  /** The game's `_GlobalAntiGlare` (it sets 1): scales the rim / sphere highlight layer, and MT/Bump's top light, by `1 − glare × min(luminance, 1)`, so already bright pixels gain no extra highlight */
   antiGlare: number
   color: string
   followCamera: boolean
