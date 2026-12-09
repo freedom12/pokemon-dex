@@ -9,8 +9,8 @@
 //
 // Only four structures are hooked, each a fixed shape of this shader family (checked on 2026-12-09 against the
 // 31 variants the catalog's 3129 models draw with — enhancedRender.ts says which families are covered):
-//   1. the end of the vertex stage's main: after the skinning prologue `in_POSITION0` / `in_NORMAL0` are the
-//      skinned vertex and nothing writes them again
+//   1. the end of the vertex stage's main: by then `vs_TEXCOORD3` holds the world position the fragment stage
+//      shades with (the displaced vertex for MT/Displacement) and `in_NORMAL0` the skinned normal
 //   2. the toon light of the fragment stage: `L = max(1 - coef * (1 - saturate(N.L)), 0)`, its Gen9 form
 //      `saturate(1 - coef * N.L)`, or plain `saturate(N.L)` (MT/Standard2nd)
 //   3. the fragment stage's sample of the emission mask
@@ -20,7 +20,7 @@ export interface EnhancedShaders {
   /** the surface: the game's shading plus the shadow term and the physically based highlight */
   vs: string
   fs: string
-  /** the game's ShadowCaster pass: the same vertex transform, inset along the normal, depth only */
+  /** stands in for the game's ShadowCaster pass: the same vertex transform, inset along the normal, depth only */
   casterVs: string
 }
 
@@ -48,59 +48,55 @@ void main() {
 }
 `
 
-const OBJECT_TO_WORLD = /uniform\s+vec4 hlslcc_mtx4x4unity_ObjectToWorld\[4\];/
+/** The stage's world position of the vertex it draws; every lit variant fills it in front of main's last return */
+const WORLD_POSITION = /\bcentroid out highp vec3 vs_TEXCOORD3;/
 const WORLD_TO_OBJECT = /uniform\s+vec4 hlslcc_mtx4x4unity_WorldToObject\[4\];/
 // injectSkinning renames the inputs to `a_*` and declares the names the Unity code reads as plain variables
-const SKINNED_POSITION = /\bvec4 in_POSITION0;/
 const SKINNED_NORMAL = /\bvec3 in_NORMAL0;/
 
 /** An HLSLcc left-hand side: a temporary, with or without a swizzle (`u_xlat16_5` or `u_xlat16_5.x`) */
 const VAR = String.raw`[A-Za-z_]\w*(?:\.\w+)?`
 
+/** The line that adds the highlight; the stage's own colour at that point scales it */
+const HIGHLIGHT_ADD = 'SV_Target0.rgb += _enhSpec * uEnhSpecular * uEnhSpecScale * SV_Target0.rgb; '
+
 /**
- * Vertex stage: in front of main's last return, the world position and the shadow-map coordinate of the skinned
- * vertex. With `caster` the result is the game's ShadowCaster stage, whose vertex code insets the caster along
- * its normal by `normalBias * sqrt(1 - (N.L)^2)` (Unity's `UnityClipSpaceShadowCasterPos`: `wPos.xyz -= wNormal *
- * normalBias`): a caster pushed away from the light does not shadow the surface it lies on.
+ * Vertex stage: in front of main's last return. The surface passes on the world position the stage shades with
+ * and its shadow-map coordinate. With `caster` the result stands in for the game's ShadowCaster stage: the same
+ * vertex, inset along its normal by `normalBias * sqrt(1 - (N.L)^2)` (Unity's `UnityClipSpaceShadowCasterPos`:
+ * `wPos.xyz -= wNormal * normalBias`), so a caster pushed away from the light does not shadow the surface it
+ * lies on. The game's own ShadowCaster stages work the same way, from this normal and this position.
  */
 function patchVertex(vs: string, caster: boolean): string | null {
-  if (!OBJECT_TO_WORLD.test(vs) || !SKINNED_POSITION.test(vs)) return null
+  if (!WORLD_POSITION.test(vs)) return null
   if (caster && (!SKINNED_NORMAL.test(vs) || !WORLD_TO_OBJECT.test(vs))) return null
   const main = vs.lastIndexOf('void main')
   if (main < 0 || vs.lastIndexOf('return;') < main) return null
 
-  // the stage declares its matrices as vec4[4], so the product is written out as the Unity code does
-  const decl =
-    `vec4 _enhToWorld(vec4 p) {
-    return hlslcc_mtx4x4unity_ObjectToWorld[0] * p.xxxx + hlslcc_mtx4x4unity_ObjectToWorld[1] * p.yyyy
-         + hlslcc_mtx4x4unity_ObjectToWorld[2] * p.zzzz + hlslcc_mtx4x4unity_ObjectToWorld[3] * p.wwww;
-}
-` +
-    (caster
-      ? `uniform mat4 ${ENH_UNIFORMS.lightMatrix};
+  const decl = caster
+    ? `uniform mat4 ${ENH_UNIFORMS.lightMatrix};
 uniform vec3 ${ENH_UNIFORMS.lightDir};
 uniform float ${ENH_UNIFORMS.normalBias};
 `
-      : `uniform mat4 ${ENH_UNIFORMS.shadowMatrix};
+    : `uniform mat4 ${ENH_UNIFORMS.shadowMatrix};
 centroid out highp vec3 vEnhWorld;
 centroid out highp vec4 vEnhShadow;
-`)
+`
   const body = caster
-    ? `    { // dex enhanced render, ShadowCaster: the vertex is drawn from its inset position
+    ? `    { // dex enhanced render, ShadowCaster: the vertex is drawn from its world position, inset along its normal
         vec3 _enhN = normalize(vec3(
             dot(in_NORMAL0.xyz, hlslcc_mtx4x4unity_WorldToObject[0].xyz),
             dot(in_NORMAL0.xyz, hlslcc_mtx4x4unity_WorldToObject[1].xyz),
             dot(in_NORMAL0.xyz, hlslcc_mtx4x4unity_WorldToObject[2].xyz)));
-        vec4 _enhPos = _enhToWorld(vec4(in_POSITION0.xyz, 1.0));
+        vec3 _enhPos = vs_TEXCOORD3.xyz;
         float _enhNdL = dot(_enhN, ${ENH_UNIFORMS.lightDir});
-        _enhPos.xyz -= _enhN * (${ENH_UNIFORMS.normalBias} * sqrt(max(0.0, 1.0 - _enhNdL * _enhNdL)));
-        gl_Position = ${ENH_UNIFORMS.lightMatrix} * _enhPos;
+        _enhPos -= _enhN * (${ENH_UNIFORMS.normalBias} * sqrt(max(0.0, 1.0 - _enhNdL * _enhNdL)));
+        gl_Position = ${ENH_UNIFORMS.lightMatrix} * vec4(_enhPos, 1.0);
     }
 `
-    : `    { // dex enhanced render: world position and shadow-map coordinate of the skinned vertex
-        vec4 _enhPos = _enhToWorld(vec4(in_POSITION0.xyz, 1.0));
-        vEnhWorld = _enhPos.xyz;
-        vEnhShadow = ${ENH_UNIFORMS.shadowMatrix} * vec4(_enhPos.xyz, 1.0);
+    : `    { // dex enhanced render: the shadow-map coordinate of the world position the stage shades with
+        vEnhWorld = vs_TEXCOORD3.xyz;
+        vEnhShadow = ${ENH_UNIFORMS.shadowMatrix} * vec4(vs_TEXCOORD3.xyz, 1.0);
     }
 `
   const withDecl = vs.slice(0, main) + decl + vs.slice(main)
@@ -201,18 +197,25 @@ function shadowLines(light: string): string[] {
 }
 
 /**
- * A Cook-Torrance highlight from the light the stage shades with. The assets have no roughness or metal maps, so
- * the roughness is the one whose Blinn-Phong lobe matches the material's exponent (`sqrt(2 / (shininess + 2))`)
- * and the strength is the material's highlight scale (`uEnhSpecScale`). F0 is a dielectric's 0.04. The factor
- * 3.14159265 puts the light on the scale of the game's shading, where a white surface facing the light is 1.
- * The visibility term is Filament's `0.5 / mix(2 NoL NoV, NoL + NoV, roughness)`.
+ * A Cook-Torrance highlight from the light the stage shades with, added on top of the game's own highlight, which
+ * stays as it is. The assets have no roughness or metal maps, so the roughness is the one whose lobe is as wide
+ * as the game's: that highlight is Phong's `pow(dot(L, reflect(V, N)), _SpecularPower)`, which is the Blinn-Phong
+ * exponent `4 * power` (the reflection turns twice the half vector's angle), and Beckmann / GGX take
+ * `alpha² = 2 / (n + 2)` for it. The strength is the material's highlight scale (`uEnhSpecScale`), so the
+ * artists' per-material weighting carries over. F0 is a dielectric's 0.04. The factor 3.14159265 puts the light
+ * on the scale of the game's shading, where a white surface facing the light is 1. The visibility term is
+ * Filament's `0.5 / mix(2 NoL NoV, NoL + NoV, roughness)`.
+ *
+ * Like the game's highlight, which is scaled by the shaded base colour where `_BaseColorAddEnable` is set, it is
+ * multiplied by the colour the stage has shaded (see patchFragment): it brightens the material's own colour. A
+ * white sheen over a coloured surface is what made the models look oily.
  */
 const SPECULAR_LINES = [
   '        vec3 _enhV = normalize(_WorldSpaceCameraPos.xyz - vEnhWorld);',
   '        vec3 _enhH = normalize(_enhL + _enhV);',
   '        float _enhNdV = clamp(dot(_enhN, _enhV), 1.0e-4, 1.0);',
   '        float _enhNdH = clamp(dot(_enhN, _enhH), 0.0, 1.0);',
-  '        float _enhRough = sqrt(2.0 / (max(_SpecularPower, 1.0e-4) + 2.0));',
+  '        float _enhRough = sqrt(2.0 / (max(_SpecularPower, 1.0e-4) * 4.0 + 2.0));',
   '        float _enhA2 = _enhRough * _enhRough * _enhRough * _enhRough;',
   '        float _enhD = _enhA2 / (3.14159265 * pow(_enhNdH * _enhNdH * (_enhA2 - 1.0) + 1.0, 2.0) + 1.0e-7);',
   '        float _enhVis = 0.5 / mix(2.0 * _enhNdL * _enhNdV, _enhNdL + _enhNdV, _enhRough);',
@@ -252,12 +255,10 @@ function patchFragment(fs: string): string | null {
   const end = found.match.index + found.match[0].length
   const withBlock = fs.slice(0, end) + '\n' + block + fs.slice(end)
 
-  // the highlight is added in front of the sRGB encoding, i.e. to the linear colour
+  // the highlight is added in front of the sRGB encoding, i.e. to the linear colour, and scaled by that colour:
+  // what is added is the material's own colour, brighter
   const atEncode = withBlock.lastIndexOf(encode)
-  const withSpecular =
-    withBlock.slice(0, atEncode) +
-    'SV_Target0.rgb += _enhSpec * uEnhSpecular * uEnhSpecScale; ' +
-    withBlock.slice(atEncode)
+  const withSpecular = withBlock.slice(0, atEncode) + HIGHLIGHT_ADD + withBlock.slice(atEncode)
 
   // the emission mask's green channel, read where the stage samples the mask (`.xy`, or Gen9's `.xyw`)
   const withMask = withSpecular.replace(

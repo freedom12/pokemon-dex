@@ -117,7 +117,9 @@ function passValues(part: THREE.Mesh<THREE.BufferGeometry, THREE.RawShaderMateri
       const u = uniforms[name]
       if (!u) return null
       const driven = block.getVector(name)
-      return driven ? [driven.x, driven.y, driven.z, driven.w] : ((u.value as THREE.Vector4).toArray() as [number, number, number, number])
+      if (driven) return [driven.x, driven.y, driven.z, driven.w]
+      const value = u.value
+      return value instanceof THREE.Vector4 ? [value.x, value.y, value.z, value.w] : null
     },
     float: (name) => {
       const u = uniforms[name]
@@ -127,6 +129,25 @@ function passValues(part: THREE.Mesh<THREE.BufferGeometry, THREE.RawShaderMateri
       return typeof u.value === 'number' ? u.value : null
     },
   }
+}
+
+/** The uniforms a texture sample's coordinates are computed from */
+const UV_INPUT = /_ST$|UvIndex$|Base[UV]$|UVTranslate[UV]$|UVScale[UV]$|^_SwitchEmission/
+
+/** The UV inputs of every pass as sampled right now: an equal string means no UV layout has moved */
+function uvSignature(c: ActiveModelRuntime): string {
+  const parts: string[] = []
+  for (const m of c.anim.meshes) {
+    for (const part of m.parts) {
+      const v = passValues(part)
+      for (const name of Object.keys(part.material.uniforms)) {
+        if (!UV_INPUT.test(name)) continue
+        const vec = v.vec4(name)
+        parts.push(`${name}:${vec ? vec.join() : v.float(name)}`)
+      }
+    }
+  }
+  return parts.join(' ')
 }
 
 const NO_ST: [number, number, number, number] = [1, 1, 0, 0]
@@ -709,6 +730,8 @@ export class ModelViewerEngine {
     this.skelHelper.visible = this.showSkeleton
     this.scene.add(this.skelHelper)
 
+    /** the last UV layouts, with the UV inputs they were read at */
+    const uvCache = new Map<string, { sig: string; edges: Float32Array | null }>()
     return {
       name: model.name,
       tris: model.tris,
@@ -721,7 +744,15 @@ export class ModelViewerEngine {
       textures,
       meshUvEdges: (textureIndex: number) => {
         const file = textureFiles[textureIndex]
-        return file ? this.readMeshUvEdges(runtime, file) : null
+        if (!file || this.current !== runtime) return null
+        // a driver can move a UV transform from frame to frame: the layout is read again only when one did,
+        // so a caller polling it gets the same array while nothing moved
+        const sig = uvSignature(runtime)
+        const hit = uvCache.get(file)
+        if (hit?.sig === sig) return hit.edges
+        const edges = this.readMeshUvEdges(runtime, file)
+        uvCache.set(file, { sig, edges })
+        return edges
       },
     }
   }

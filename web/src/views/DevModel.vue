@@ -8,7 +8,7 @@
         </div>
       </div>
       <div class="dev-tools">
-        <input v-model="query" class="dev-search" type="search" placeholder="搜索名称 / 图鉴号 / 模型名" />
+        <input v-model="query" class="search-bar" style="width: 320px; max-width: 100%" placeholder="搜索名称 / 图鉴号 / 模型名" />
       </div>
     </div>
 
@@ -75,6 +75,7 @@
             <!-- 与详情页相同的默认取景：按原游戏的固定机位，不是包围盒 -->
             <div class="dev-viewer">
               <PokemonModelViewer
+                ref="viewerRef"
                 :model-name="preview.model"
                 :model-view="preview.view"
                 :has-shiny="!!preview.shiny"
@@ -109,8 +110,6 @@
               <ModelTextureThumb :texture="t" />
             </span>
             <span class="dev-texture-name" :title="t.name">{{ t.name }}</span>
-            <span class="dev-texture-meta">{{ t.width }} × {{ t.height }} · {{ t.srgb ? 'sRGB' : '线性' }}</span>
-            <span class="dev-texture-uses" :title="t.usedBy.join('，')">{{ t.usedBy.join('，') }}</span>
           </button>
         </div>
         <div v-else-if="preview" class="dev-message">
@@ -196,12 +195,13 @@ const wanted = computed(() => {
 })
 
 const preview = ref<Preview | null>(null)
+const viewerRef = ref<InstanceType<typeof PokemonModelViewer> | null>(null)
 const textures = shallowRef<ModelTextureInfo[]>([])
 const texturesPending = ref(false)
 /** 选中的贴图在 `textures` 里的位置 */
 const textureIndex = ref(-1)
 const loadedInfo = shallowRef<LoadedModelInfo | null>(null)
-/** 纹理窗口里的一张：选中的那张，下一个模型加载期间也留着它 */
+/** 纹理窗口里的一张：选中的那张和它当前的 UV */
 const shown = shallowRef<{ texture: ModelTextureInfo; edges: Float32Array | null } | null>(null)
 
 const selectedTexture = computed(() => textures.value[textureIndex.value] ?? null)
@@ -217,15 +217,38 @@ watch([selectedTexture, selectedEdges], ([texture, edges]) => {
   if (texture) shown.value = { texture, edges }
 })
 
+// ─── UV 线跟着当前帧 ─────────────────────────────────────────────────────────
+
+let stopFrames = () => {}
+let frameTick = 0
+
+/**
+ * 动作会移动贴图的 UV 变换（第二层、眼睛图鉴、火焰遮罩的滚动），所以窗口的 UV 线按当前帧刷新：隔两帧看一次，
+ * 变换没动时引擎给的是同一个数组，不用重画
+ */
+function onFrame() {
+  const info = loadedInfo.value
+  const current = shown.value
+  if (!info || !current) return
+  if (++frameTick % 3) return
+  const i = info.textures.indexOf(current.texture)
+  const edges = i < 0 ? null : info.meshUvEdges(i)
+  if (edges !== current.edges) shown.value = { texture: current.texture, edges }
+}
+
 // 连续按键时不要每个模型都下载一遍，稍等一下再加载 3D 视图
 let previewTimer: number | undefined
 watch(wanted, (next) => {
   window.clearTimeout(previewTimer)
+  if (next?.model !== preview.value?.model) {
+    // 一选中别的模型就先把贴图和 UV 撤下来，不等防抖，也不等新模型加载完
+    textures.value = []
+    textureIndex.value = -1
+    loadedInfo.value = null
+    shown.value = null
+    texturesPending.value = true
+  }
   previewTimer = window.setTimeout(() => {
-    if (next?.model !== preview.value?.model) {
-      textures.value = []
-      texturesPending.value = true
-    }
     preview.value = next
   }, 150)
 })
@@ -241,6 +264,9 @@ function onLoaded(info: LoadedModelInfo) {
   texturesPending.value = false
   // 每换一个模型都从第一张贴图看起
   textureIndex.value = info.textures.length ? 0 : -1
+  // 视图这时已经挂好，可以跟着它的帧刷新 UV 线
+  stopFrames()
+  stopFrames = viewerRef.value?.onFrame(onFrame) ?? (() => {})
 }
 
 function select(id: string) {
@@ -281,6 +307,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  stopFrames()
   window.clearTimeout(previewTimer)
   window.removeEventListener('keydown', onKey)
 })
@@ -304,24 +331,6 @@ onBeforeUnmount(() => {
 .dev-hint {
   font-size: 12px;
   color: var(--text2);
-}
-
-.dev-search {
-  width: 260px;
-  height: 34px;
-  padding: 0 12px;
-  border-radius: var(--radius-sm);
-  border: 2px solid var(--border);
-  background: var(--card);
-  color: var(--text);
-  font-size: 13px;
-  font-family: var(--font-body);
-  outline: none;
-  transition: border-color 0.2s var(--ease-out);
-}
-
-.dev-search:focus {
-  border-color: var(--accent);
 }
 
 .dev-body {
@@ -566,23 +575,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.dev-texture-meta {
-  display: block;
-  font-size: 12px;
-  color: var(--text2);
-}
-
-.dev-texture-uses {
-  display: -webkit-box;
-  margin-top: 2px;
-  font-size: 11.5px;
-  color: var(--text2);
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
 }
 
 .dev-message {

@@ -8,8 +8,8 @@
 //   - 增强材质是原材质的克隆，着色器换成 enhancedShader.ts 的补丁输出（onBeforeCompile）。切到“增强”只是
 //     把每个网格的 material 换成克隆，切回就换回原材质；原材质对象、原着色器源码、three 里已有的程序都
 //     原样保留。
-//   - 阴影贴图是一张独立的深度贴图：用查看器自己的顶点着色器（蒙皮完全一致）把模型画一遍深度，画进本
-//     模块自己的场景和渲染目标。范围是模型在默认动作全程的包围球（随模型根节点旋转）。
+//   - 阴影贴图是一张独立的深度贴图：用查看器自己的顶点着色器（蒙皮、顶点位移都与原版一致）把模型画一遍
+//     深度，画进本模块自己的场景和渲染目标。范围是模型在默认动作全程的包围球（随模型根节点旋转）。
 //   - 所有增强材质共用同一批 uEnh* uniform 对象，每帧只更新一次；投影材质直接复用增强材质的 uniforms，
 //     所以查看器每帧的上传（mesh.onBeforeRender）同时喂给两者。
 //
@@ -17,6 +17,10 @@
 // 的变体——MT/Standard1st、MT/Standard2nd、MT/StandardGen9、MT/Displacement（2 个受光变体）、
 // MT/GroundEffect1st、MT/Bump。火焰 / 烟雾遮罩（MT/Fire*、MT/SmokeMask）和 MT/Displacement 的两个不受光
 // 变体没有可挂的光照项，保持原材质，既不接收也不投射。
+//
+// 与游戏的差别（读自着色器包）：游戏里只有 MT/Standard1st、MT/Bump、MT/Displacement 带 ShadowCaster 通道，
+// MT/StandardGen9、MT/Standard2nd、MT/GroundEffect1st 只接收、不投射（也没有 Fallback）。这里所有不透明的
+// 受光材质都投射。游戏的高光保留不变，叠加上去的物理高光是同色的（见 enhancedShader.ts）。
 
 import * as THREE from 'three'
 import type { MaterialUserData } from '../renderer/materialFactory'
@@ -28,8 +32,8 @@ export interface EnhancedRenderSettings {
   enabled: boolean
   /** 阴影强度 0–1：1 时被遮住的点得不到直射光（游戏的查看器光源是 0.2） */
   shadowStrength: number
-  /** 用 GGX 高光替换游戏的高光 */
-  pbrSpecular: boolean
+  /** 高光强度 0–1：在游戏的高光之上再叠加一个同色的 GGX 高光，0 为不叠加 */
+  specularStrength: number
 }
 
 type UnityMaterial = THREE.RawShaderMaterial
@@ -47,6 +51,19 @@ const DEPTH_BIAS_TEXELS = 0.5
 const PCF_TEXELS = 1
 /** From this render queue on a material is transparent and does not cast (Unity's AlphaTest queue) */
 const TRANSPARENT_QUEUE = 2450
+/**
+ * What the highlight slider's 1 means, as a multiple of the material's highlight scale. 1 is the strongest that
+ * did not look coated in the side-by-side renders of 2026-12-09.
+ */
+const SPECULAR_GAIN = 4
+
+/** The settings without a stored preference; the viewer's menu starts from these too */
+export const DEFAULT_ENHANCED_RENDER_SETTINGS: Readonly<Required<EnhancedRenderSettings>> = {
+  enabled: false,
+  shadowStrength: 1,
+  // the user's choice of 2026-12-09, after the white highlight read as oily
+  specularStrength: 0.05,
+}
 /** clip space [-1, 1] → shadow-map coordinates [0, 1] */
 const BIAS_MATRIX = /* @__PURE__ */ new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)
 /** Keeps the enhanced programs apart from the original ones in three's program cache */
@@ -59,8 +76,6 @@ interface EnhancedPart {
   enhanced: UnityMaterial | null
   /** draws the part's depth into the shadow map; null for transparent parts and unpatched shaders */
   caster: UnityMesh | null
-  /** the highlight scale the original material was built with (`_SpecularScale`) */
-  specularScale: number
 }
 
 /** Whether the object and all its ancestors are visible, i.e. whether the viewer draws it this frame */
@@ -73,9 +88,7 @@ function shownIn(object: THREE.Object3D): boolean {
 
 export class EnhancedRender implements ViewerExtension {
   private readonly settings: Required<EnhancedRenderSettings> = {
-    enabled: false,
-    shadowStrength: 1,
-    pbrSpecular: true,
+    ...DEFAULT_ENHANCED_RENDER_SETTINGS,
   }
 
   private readonly depthTexture = new THREE.DepthTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE, THREE.UnsignedIntType)
@@ -94,7 +107,9 @@ export class EnhancedRender implements ViewerExtension {
     [ENH_UNIFORMS.lightMatrix]: { value: new THREE.Matrix4() },
     [ENH_UNIFORMS.lightDir]: { value: new THREE.Vector3(0, 1, 0) },
     [ENH_UNIFORMS.normalBias]: { value: 0 },
-    [ENH_UNIFORMS.specular]: { value: 1 },
+    [ENH_UNIFORMS.specular]: {
+      value: DEFAULT_ENHANCED_RENDER_SETTINGS.specularStrength * SPECULAR_GAIN,
+    },
   }
 
   private readonly sphereCenter = new THREE.Vector3()
@@ -103,6 +118,8 @@ export class EnhancedRender implements ViewerExtension {
 
   private parts: EnhancedPart[] = []
   private root: THREE.Group | null = null
+  /** whether the current model has its enhanced materials and casters (built on the first enhanced frame) */
+  private built = false
   /** whether the parts draw with their enhanced materials now */
   private active = false
   private frame: ViewerFrameContext | null = null
@@ -120,13 +137,8 @@ export class EnhancedRender implements ViewerExtension {
   configure(patch: Partial<EnhancedRenderSettings>): void {
     Object.assign(this.settings, patch)
     this.settings.shadowStrength = Math.min(Math.max(this.settings.shadowStrength, 0), 1)
-    this.shared[ENH_UNIFORMS.specular].value = this.settings.pbrSpecular ? 1 : 0
-    // the game's highlight gives way to the physically based one while that stands in its place
-    for (const part of this.parts) {
-      if (part.enhanced) {
-        part.enhanced.uniforms._SpecularScale.value = this.settings.pbrSpecular ? 0 : part.specularScale
-      }
-    }
+    this.settings.specularStrength = Math.min(Math.max(this.settings.specularStrength, 0), 1)
+    this.shared[ENH_UNIFORMS.specular].value = this.settings.specularStrength * SPECULAR_GAIN
   }
 
   beforeFrame(frame: ViewerFrameContext): void {
@@ -134,13 +146,21 @@ export class EnhancedRender implements ViewerExtension {
     this.frame = frame
     if (frame.root !== this.root) this.mount(frame.root)
     if (this.active !== this.settings.enabled) {
-      if (this.settings.enabled) this.build()
+      if (this.settings.enabled && !this.built) {
+        this.build()
+        this.built = true
+      }
       for (const part of this.parts) {
         part.mesh.material = this.settings.enabled && part.enhanced ? part.enhanced : part.original
       }
       this.active = this.settings.enabled
     }
     if (!this.active) return
+
+    // the enhanced shaders hold the shadow map in a comparison sampler whether or not it is drawn into this
+    // frame: until the render target is set up the sampler would sit on an ordinary texture, and WebGL rejects
+    // every draw (e.g. on a page that starts with the shadow strength at 0)
+    frame.renderer.initRenderTarget(this.shadowTarget)
 
     const strength = this.settings.shadowStrength
     this.shared[ENH_UNIFORMS.lightDir].value.copy(frame.lightDir)
@@ -180,20 +200,13 @@ export class EnhancedRender implements ViewerExtension {
     this.casterScene.clear()
     this.parts = []
     this.root = root
+    this.built = false
     this.active = false
     if (!root) return
     root.traverse((object) => {
       const mesh = object as UnityMesh
       if (!mesh.isMesh || !mesh.material?.isRawShaderMaterial) return
-      const original = mesh.material
-      const scale = original.uniforms._SpecularScale?.value
-      this.parts.push({
-        mesh,
-        original,
-        enhanced: null,
-        caster: null,
-        specularScale: typeof scale === 'number' ? scale : 0,
-      })
+      this.parts.push({ mesh, original: mesh.material, enhanced: null, caster: null })
     })
   }
 
@@ -206,7 +219,6 @@ export class EnhancedRender implements ViewerExtension {
       const { material, casterVs } = built.get(original)!
       part.enhanced = material
       if (!material) continue
-      material.uniforms._SpecularScale.value = this.settings.pbrSpecular ? 0 : part.specularScale
       if (casterVs && (original.userData as MaterialUserData).queue < TRANSPARENT_QUEUE) {
         part.caster = this.createCaster(part.mesh, material, casterVs)
         this.casterScene.add(part.caster)
@@ -219,6 +231,7 @@ export class EnhancedRender implements ViewerExtension {
     if (!shaders) return { material: null, casterVs: null }
     const material = original.clone()
     for (const [name, uniform] of Object.entries(this.shared)) material.uniforms[name] = uniform
+    // the strength of the added highlight is the game's own highlight scale of the material
     material.uniforms[ENH_UNIFORMS.specularScale] = { value: original.uniforms._SpecularScale?.value ?? 0 }
     material.onBeforeCompile = (parameters) => {
       parameters.vertexShader = shaders.vs

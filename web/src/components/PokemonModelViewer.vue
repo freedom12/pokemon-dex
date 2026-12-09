@@ -1,6 +1,11 @@
 <template>
   <div class="model-viewer">
-    <canvas ref="canvasRef" class="model-canvas" @pointerdown="currentView = null"></canvas>
+    <canvas
+      ref="canvasRef"
+      class="model-canvas"
+      @pointerdown="currentView = null"
+      @dblclick="setEnhancedRender(!enhancedRender)"
+    ></canvas>
 
     <!-- 加载状态 -->
     <div v-if="loading" class="model-overlay">
@@ -52,7 +57,7 @@
 
     <!-- 设置菜单：点菜单和设置按钮以外的地方会收起 -->
     <div v-if="showSettings && !loadError" ref="settingsPopRef" class="model-settings-pop">
-      <!-- 渲染：原版 = 游戏的着色器原样；增强 = 自阴影 + PBR 高光（model3d/enhance） -->
+      <!-- 渲染：原版 = 游戏的着色器原样；增强 = 自阴影 + 同色的物理高光（model3d/enhance） -->
       <div class="setting-group">
         <div class="setting-title">渲染</div>
         <div class="setting-seg">
@@ -73,6 +78,7 @@
             增强
           </button>
         </div>
+        <div class="setting-hint">双击模型也可切换</div>
         <template v-if="enhancedRender">
           <div class="setting-row">
             <label>阴影</label>
@@ -86,10 +92,18 @@
             />
             <span class="setting-val">{{ shadowStrength.toFixed(2) }}</span>
           </div>
-          <label class="setting-check">
-            <input v-model="pbrSpecular" type="checkbox" @change="onEnhanceChange" />
-            <span>PBR 高光</span>
-          </label>
+          <div class="setting-row">
+            <label>高光</label>
+            <input
+              v-model.number="specularStrength"
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              @input="onEnhanceChange"
+            />
+            <span class="setting-val">{{ specularStrength.toFixed(2) }}</span>
+          </div>
         </template>
       </div>
 
@@ -201,6 +215,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import {
+  DEFAULT_ENHANCED_RENDER_SETTINGS,
   EnhancedRender,
   ModelViewerEngine,
   type AnimationItemInfo,
@@ -257,8 +272,8 @@ const followCamera = ref(true)
 /** 增强渲染的偏好存在本地，详情页和 /dev/model 共用 */
 const RENDER_PREFERENCE_KEY = 'pokedex.modelViewer.render'
 
-function readRenderPreference(): { enabled: boolean; shadowStrength: number; pbrSpecular: boolean } {
-  const defaults = { enabled: false, shadowStrength: 1, pbrSpecular: true }
+function readRenderPreference(): { enabled: boolean; shadowStrength: number; specularStrength: number } {
+  const defaults = DEFAULT_ENHANCED_RENDER_SETTINGS
   try {
     const saved = JSON.parse(localStorage.getItem(RENDER_PREFERENCE_KEY) ?? 'null')
     if (!saved || typeof saved !== 'object') return defaults
@@ -268,7 +283,15 @@ function readRenderPreference(): { enabled: boolean; shadowStrength: number; pbr
         typeof saved.shadowStrength === 'number' && saved.shadowStrength >= 0 && saved.shadowStrength <= 1
           ? saved.shadowStrength
           : defaults.shadowStrength,
-      pbrSpecular: saved.pbrSpecular !== false,
+      // 早先存的是“PBR 高光”开关：关着的当作高光 0，开着的是现在的默认强度
+      specularStrength:
+        typeof saved.specularStrength === 'number' &&
+        saved.specularStrength >= 0 &&
+        saved.specularStrength <= 1
+          ? saved.specularStrength
+          : saved.pbrSpecular === false
+            ? 0
+            : defaults.specularStrength,
     }
   } catch {
     return defaults
@@ -278,7 +301,7 @@ function readRenderPreference(): { enabled: boolean; shadowStrength: number; pbr
 const renderPreference = readRenderPreference()
 const enhancedRender = ref(renderPreference.enabled)
 const shadowStrength = ref(renderPreference.shadowStrength)
-const pbrSpecular = ref(renderPreference.pbrSpecular)
+const specularStrength = ref(renderPreference.specularStrength)
 let enhance: EnhancedRender | null = null
 
 /** 选中的视角；用户自己拖动模型后不再高亮 */
@@ -382,7 +405,7 @@ function onEnhanceChange() {
   enhance?.configure({
     enabled: enhancedRender.value,
     shadowStrength: shadowStrength.value,
-    pbrSpecular: pbrSpecular.value,
+    specularStrength: specularStrength.value,
   })
   try {
     localStorage.setItem(
@@ -390,7 +413,7 @@ function onEnhanceChange() {
       JSON.stringify({
         enabled: enhancedRender.value,
         shadowStrength: shadowStrength.value,
-        pbrSpecular: pbrSpecular.value,
+        specularStrength: specularStrength.value,
       }),
     )
   } catch {
@@ -431,7 +454,7 @@ onMounted(() => {
     enhance.configure({
       enabled: enhancedRender.value,
       shadowStrength: shadowStrength.value,
-      pbrSpecular: pbrSpecular.value,
+      specularStrength: specularStrength.value,
     })
     engine = new ModelViewerEngine(canvasRef.value, {
       backgroundColor: '#192338',
@@ -483,6 +506,13 @@ onBeforeUnmount(() => {
   engine = null
   engineRef.value = null
 })
+
+/** 每渲染完一帧调用一次 `fn`，直到调用返回的函数被调用；给需要跟着模型当前状态刷新的页面用 */
+function onFrame(fn: () => void): () => void {
+  return engine ? engine.onFrame(fn) : () => {}
+}
+
+defineExpose({ onFrame })
 </script>
 
 <style scoped>
@@ -739,6 +769,12 @@ onBeforeUnmount(() => {
   font-size: 11px;
   font-weight: 700;
   color: var(--text2);
+}
+
+.setting-hint {
+  font-size: 11px;
+  color: var(--text2);
+  text-align: center;
 }
 
 .setting-check {

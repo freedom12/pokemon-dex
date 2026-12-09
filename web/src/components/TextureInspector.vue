@@ -5,8 +5,12 @@
         <div class="tex-inspector-row">
           <span class="tex-inspector-name" :title="texture.name">{{ texture.name }}</span>
           <span class="tex-inspector-meta">
-            {{ texture.width }} × {{ texture.height }} · U {{ wrapName(texture.wrapU) }} · V {{ wrapName(texture.wrapV) }}
+            {{ texture.width }} × {{ texture.height }} · {{ texture.srgb ? 'sRGB' : '线性' }} · U
+            {{ wrapName(texture.wrapU) }} · V {{ wrapName(texture.wrapV) }}
           </span>
+        </div>
+        <div class="tex-inspector-uses" :title="texture.usedBy.join('，')">
+          {{ texture.usedBy.join('，') }}
         </div>
         <div v-if="uvRange" class="tex-inspector-range">
           UV u {{ uvRange[0].toFixed(2) }} ~ {{ uvRange[2].toFixed(2) }} · v {{ uvRange[1].toFixed(2) }} ~
@@ -286,6 +290,15 @@ function tileRectFor(range: [number, number, number, number] | null): TileRect {
   return { u0, u1, v0, v1 }
 }
 
+function unionTiles(a: TileRect, b: TileRect): TileRect {
+  return {
+    u0: Math.min(a.u0, b.u0),
+    u1: Math.max(a.u1, b.u1),
+    v0: Math.min(a.v0, b.v0),
+    v1: Math.max(a.v1, b.v1),
+  }
+}
+
 /** UV 边换成纹素坐标，和贴图画在同一套变换里 */
 function buildUvPath(): void {
   uvPath = null
@@ -304,24 +317,23 @@ watch(
   () => [props.texture, props.edges] as const,
   ([t, edges], old) => {
     const prev = old?.[0]
+    const fresh = !!t && t !== prev
     if (!t) image = null
     // 密铺的大小跟着 UV 的范围走
     uvRange.value = t ? uvRangeOf(edges) : null
-    const before = tiles.value
-    const next = tileRectFor(uvRange.value)
-    const sameTiles =
-      next.u0 === before.u0 && next.u1 === before.u1 && next.v0 === before.v0 && next.v1 === before.v1
-    tiles.value = next
-    if (t && t !== prev) {
+    const needed = tileRectFor(uvRange.value)
+    // 同一张贴图的 UV 线跟着动画移动时，视野不动，密铺只往外扩，线始终落在贴图上
+    tiles.value = t && prev && !fresh ? unionTiles(tiles.value, needed) : needed
+    if (fresh) {
       const c = document.createElement('canvas')
-      c.width = t.width
-      c.height = t.height
+      c.width = t!.width
+      c.height = t!.height
       // 像素是 GPU 的存储顺序（第 0 行在 V = 0），原样放进去：画布上下翻转后正好是 V 向上
-      c.getContext('2d')?.putImageData(new ImageData(new Uint8ClampedArray(t.rgba), t.width, t.height), 0, 0)
+      c.getContext('2d')?.putImageData(new ImageData(new Uint8ClampedArray(t!.rgba), t!.width, t!.height), 0, 0)
       image = c
+      // 每换一张贴图都复位：回到放得下整片密铺的视野
+      fitView()
     }
-    // 每换一张贴图都复位：回到放得下整片密铺的视野
-    if (t && (t !== prev || !sameTiles)) fitView()
     buildUvPath()
     requestDraw()
   },
@@ -380,6 +392,15 @@ onBeforeUnmount(() => {
   color: var(--text2);
 }
 
+/* 哪些材质的哪个槽用到它；放不下时省略，完整列表在悬停提示里 */
+.tex-inspector-uses {
+  margin-top: 1px;
+  font-size: 11px;
+  color: var(--text2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .tex-inspector-range {
   margin-top: 1px;
   font-size: 11px;
@@ -403,17 +424,5 @@ onBeforeUnmount(() => {
 
 .tex-inspector-canvas.dragging {
   cursor: grabbing;
-}
-
-.tex-inspector-hint {
-  position: absolute;
-  right: 8px;
-  bottom: 6px;
-  padding: 1px 6px;
-  border-radius: 6px;
-  background: rgba(13, 20, 34, 0.7);
-  color: var(--text2);
-  font-size: 11px;
-  pointer-events: none;
 }
 </style>
