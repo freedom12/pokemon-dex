@@ -26,6 +26,7 @@ import {
   type DefaultTextures,
   type MaterialUserData,
 } from './materialFactory'
+import { homeViewerFraming } from './homeViewerFraming'
 import { prepareShader } from './shaderPatcher'
 import { PropertyBlock } from './propertyBlock'
 import { RenderPriority } from './renderPriority'
@@ -560,25 +561,46 @@ export class ModelViewerEngine {
   }
 
   /**
-   * Restores the default camera: it frames the model's extent over its whole default clip and aims
-   * at the look-at height the game authored for the model, so the result is the same at any frame.
+   * Restores the default camera. With the master data's model scale it is the game's view: a fixed frame around
+   * the look-at point, so the model has its real size whatever its geometry is. A model without that scale
+   * (the Gigantamax forms have no master-data row) is framed by its extent over the whole default clip instead.
    */
   frameModel(): void {
     const c = this.current
     if (!c) return
-    const box = c.bounds.isEmpty() ? c.anim.measureBounds(new THREE.Box3()) : c.bounds
-    if (box.isEmpty()) {
-      box.set(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1))
-    }
-    const size = box.getSize(new THREE.Vector3())
-    const center = box.getCenter(new THREE.Vector3())
-    const radius = Math.max(size.length() * 0.5, 0.05)
+    const home = homeViewerFraming(c.view, c.name)
+    const target = new THREE.Vector3()
+    const ground = new THREE.Vector3()
+    let dist: number
+    let gridScale: number
 
-    // the game aims at a hand-tuned height per model: the body, not the middle of a long tail or anchor
-    const target = center.clone()
-    const centerY = c.view?.centerY
-    if (centerY !== undefined && Number.isFinite(centerY)) target.y = centerY / 100
-    const dist = this.fitDistance(radius, Math.abs(target.y - center.y))
+    if (home) {
+      // the game puts the model's origin on the ground too, so the model moves with the look-at point
+      c.root.position.y = home.groundY
+      target.set(home.target.x, home.target.y, home.target.z)
+      // a perspective camera seeing as much at the look-at point as the game's view does
+      dist = home.halfHeight / Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2)
+      ground.set(home.target.x, home.groundY, home.target.z)
+      gridScale = home.halfHeight / 1.5
+    } else {
+      c.root.position.y = 0
+      const box = c.bounds.isEmpty() ? c.anim.measureBounds(new THREE.Box3()) : c.bounds
+      if (box.isEmpty()) {
+        box.set(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1))
+      }
+      const size = box.getSize(new THREE.Vector3())
+      const center = box.getCenter(new THREE.Vector3())
+      const radius = Math.max(size.length() * 0.5, 0.05)
+
+      // the game aims at a hand-tuned height per model: the body, not the middle of a long tail or anchor
+      target.copy(center)
+      const centerY = c.view?.centerY
+      if (centerY !== undefined && Number.isFinite(centerY)) target.y = centerY / 100
+      dist = this.fitDistance(radius, Math.abs(target.y - center.y))
+
+      ground.set(center.x, box.min.y, center.z)
+      gridScale = Math.max(radius, 0.1) / 1.5
+    }
 
     c.root.rotation.y = 0
     this.controls.target.copy(target)
@@ -587,8 +609,8 @@ export class ModelViewerEngine {
     this.camera.far = dist * 100
     this.camera.updateProjectionMatrix()
 
-    this.grid.scale.setScalar(Math.max(radius, 0.1) / 1.5)
-    this.grid.position.set(center.x, box.min.y, center.z)
+    this.grid.scale.setScalar(gridScale)
+    this.grid.position.copy(ground)
     this.controls.update()
   }
 

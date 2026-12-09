@@ -300,6 +300,9 @@ export interface ModelViewParams {
   /** Camera elevation limits from the horizon (viewAngleMin / viewAngleMax) */
   angleMin?: number
   angleMax?: number
+  /** The model's scale in the game's viewer, scale1/100 * scaleView/100. With it the camera takes the game's
+   *  fixed view instead of fitting the bounds (see renderer/homeViewerFraming) */
+  scale?: number
 }
 
 export interface ViewerEngineOptions {

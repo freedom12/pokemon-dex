@@ -62,6 +62,8 @@ export interface PokemonModelView {
   /** 相机俯仰角限制 viewAngleMin / viewAngleMax（度，0 为水平） */
   angleMin: number
   angleMax: number
+  /** 原游戏模型查看器里的模型缩放 scale1/100 × scaleView/100；有值时默认相机按游戏的固定机位取景，不看包围盒 */
+  scale?: number
 }
 
 export interface ZukanDesc {

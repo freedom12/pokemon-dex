@@ -194,8 +194,14 @@ for (const pi of pokemonImageRaw) {
 const pokemonModelMap: Record<string, any> = {}
 for (const pm of pokemonModelRaw) pokemonModelMap[pm.id] = pm
 
+/** 原游戏模型查看器里的模型缩放 scale1/100 × scaleView/100（PokemonSetController.UpdateModelScale） */
+function viewerScale(pm: any): number | undefined {
+  if (typeof pm.scale1 !== 'number' || typeof pm.scaleView !== 'number') return undefined
+  return (pm.scale1 * pm.scaleView) / 10000
+}
+
 // 超极巨化形态在 pokemonImage.json 中未绑定 mdPokemonModel，按命名规律补齐对应模型名
-// （pokemonModel.json 中没有对应行：注视点高度留空由前端回退到包围盒中心，俯仰角限制沿用通用的 -45/45）
+// （pokemonModel.json 中没有对应行：注视点高度和缩放留空，前端回退到包围盒取景，俯仰角限制沿用通用的 -45/45）
 function resolveDMaxModel(d: any): {
   model: string
   modelShiny: string
@@ -448,6 +454,9 @@ const pokemonStatic = dictRaw
       // 3D 默认相机参数：vc = viewCenterYFix 注视点高度（cm），va = viewAngleMin/Max 相机俯仰角限制（度）
       if (pmPrimary.viewCenterYFix !== undefined) entry.vc = pmPrimary.viewCenterYFix
       entry.va = [pmPrimary.viewAngleMin, pmPrimary.viewAngleMax]
+      // s = 原游戏查看器里的模型缩放 scale1/100 × scaleView/100：游戏按它把模型放进固定机位，不看包围盒
+      const scale = viewerScale(pmPrimary)
+      if (scale !== undefined) entry.s = scale
     }
     if (pmMale && pmFemale && pmFemale.model && pmFemale.model !== pmMale.model) {
       entry.mf = pmFemale.model
@@ -455,6 +464,8 @@ const pokemonStatic = dictRaw
       if (shinyF !== `${pmFemale.model}_rare`) entry.msf = shinyF
       entry.vcf = pmFemale.viewCenterYFix
       entry.vaf = [pmFemale.viewAngleMin, pmFemale.viewAngleMax]
+      const scaleFemale = viewerScale(pmFemale)
+      if (scaleFemale !== undefined && scaleFemale !== entry.s) entry.sf = scaleFemale
     }
     return entry
   })
