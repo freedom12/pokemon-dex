@@ -12,9 +12,7 @@
           UV u {{ uvRange[0].toFixed(2) }} ~ {{ uvRange[2].toFixed(2) }} · v {{ uvRange[1].toFixed(2) }} ~
           {{ uvRange[3].toFixed(2) }} · 密铺 {{ tiles.u1 - tiles.u0 + 1 }} × {{ tiles.v1 - tiles.v0 + 1 }}
         </div>
-        <div v-else class="tex-inspector-range">没有网格采样它</div>
       </template>
-      <span v-else class="tex-inspector-meta">在贴图列表里选一张贴图</span>
     </header>
     <div ref="bodyRef" class="tex-inspector-body">
       <canvas
@@ -27,7 +25,6 @@
         @pointercancel="onPointerUp"
         @dblclick="fitView"
       ></canvas>
-      <span v-if="texture" class="tex-inspector-hint">滚轮缩放 · 拖动平移 · 双击复位</span>
     </div>
   </div>
 </template>

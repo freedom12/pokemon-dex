@@ -8,7 +8,6 @@
         </div>
       </div>
       <div class="dev-tools">
-        <span class="dev-hint">↑ / ↓ 切换</span>
         <input v-model="query" class="dev-search" type="search" placeholder="搜索名称 / 图鉴号 / 模型名" />
       </div>
     </div>
@@ -115,7 +114,7 @@
           </button>
         </div>
         <div v-else-if="preview" class="dev-message">
-          {{ texturesPending ? '贴图随模型一起加载' : '这个模型没有贴图' }}
+          {{ texturesPending ? '加载中...' : '这个模型没有贴图' }}
         </div>
       </section>
     </div>
