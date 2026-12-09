@@ -293,17 +293,23 @@ export interface LightingSettings {
   followCamera: boolean
 }
 
-/** Per-model default camera hints, e.g. the game's pokemonModel.json view fields (cm / degrees) */
+/** Per-model default camera hints from the game's pokemonModel.json; null when the entry has no master-data row */
 export interface ModelViewParams {
-  /** Height of the look-at point above the model origin (viewCenterYFix); falls back to the bounds centre */
+  /** Height of the look-at point above the model origin (viewCenterYFix) */
   centerY?: number
   /** Camera elevation limits from the horizon (viewAngleMin / viewAngleMax) */
-  angleMin?: number
-  angleMax?: number
+  angleMin: number
+  angleMax: number
   /** The model's scale in the game's viewer, scale1/100 * scaleView/100. With it the camera takes the game's
    *  fixed view instead of fitting the bounds (see renderer/homeViewerFraming) */
   scale?: number
 }
+
+/** A standard view: the camera in front of the model, at its left side, or above it */
+export type ModelViewPreset = 'front' | 'side' | 'top'
+
+/** The default view or one of the standard views */
+export type ModelViewKey = ModelViewPreset | 'default'
 
 export interface ViewerEngineOptions {
   /** 远程资源根地址，默认来自 config.ts */
@@ -345,4 +351,17 @@ export interface LoadedModelInfo {
   animations: AnimationItemInfo[]
   defaultClipIndex: number
   expressions: ExpressionChannelInfo[]
+  textures: ModelTextureInfo[]
+}
+
+/** A texture of a loaded model, as uploaded to the GPU */
+export interface ModelTextureInfo {
+  name: string
+  width: number
+  height: number
+  srgb: boolean
+  /** `material:slot` pairs that sample it */
+  usedBy: string[]
+  /** RGBA pixels, bottom row first */
+  rgba: Uint8Array
 }

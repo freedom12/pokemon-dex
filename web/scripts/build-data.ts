@@ -200,19 +200,14 @@ function viewerScale(pm: any): number | undefined {
   return (pm.scale1 * pm.scaleView) / 10000
 }
 
-// 超极巨化形态在 pokemonImage.json 中未绑定 mdPokemonModel，按命名规律补齐对应模型名
-// （pokemonModel.json 中没有对应行：注视点高度和缩放留空，前端回退到包围盒取景，俯仰角限制沿用通用的 -45/45）
-function resolveDMaxModel(d: any): {
-  model: string
-  modelShiny: string
-  viewAngleMin: number
-  viewAngleMax: number
-} | null {
+// 超极巨化形态在 pokemonImage.json / pokemonModel.json 中都没有行，按命名规律补齐模型名；
+// 默认相机参数随之留空，前端按包围盒取景
+function resolveDMaxModel(d: any): { model: string; modelShiny: string } | null {
   if (d.isDMax !== 1) return null
   const dex4 = String(d.dictionaryId).padStart(4, '0')
   const suffix = d.id === 'DI0892001G' ? '82_00' : '81_00'
   const model = `pm${dex4}_${suffix}`
-  return { model, modelShiny: `${model}_rare`, viewAngleMin: -45, viewAngleMax: 45 }
+  return { model, modelShiny: `${model}_rare` }
 }
 
 const catRaw = loadJson('category.json')
@@ -451,11 +446,14 @@ const pokemonStatic = dictRaw
       entry.m = pmPrimary.model
       const shiny = pmPrimary.modelShiny || ''
       if (shiny !== `${pmPrimary.model}_rare`) entry.ms = shiny
+    }
+    const pm = pmMale || pmFemale
+    if (pm) {
       // 3D 默认相机参数：vc = viewCenterYFix 注视点高度（cm），va = viewAngleMin/Max 相机俯仰角限制（度）
-      if (pmPrimary.viewCenterYFix !== undefined) entry.vc = pmPrimary.viewCenterYFix
-      entry.va = [pmPrimary.viewAngleMin, pmPrimary.viewAngleMax]
+      entry.vc = pm.viewCenterYFix
+      entry.va = [pm.viewAngleMin, pm.viewAngleMax]
       // s = 原游戏查看器里的模型缩放 scale1/100 × scaleView/100：游戏按它把模型放进固定机位，不看包围盒
-      const scale = viewerScale(pmPrimary)
+      const scale = viewerScale(pm)
       if (scale !== undefined) entry.s = scale
     }
     if (pmMale && pmFemale && pmFemale.model && pmFemale.model !== pmMale.model) {

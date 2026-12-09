@@ -1,6 +1,6 @@
 <template>
   <div class="model-viewer">
-    <canvas ref="canvasRef" class="model-canvas"></canvas>
+    <canvas ref="canvasRef" class="model-canvas" @pointerdown="currentView = null"></canvas>
 
     <!-- 加载状态 -->
     <div v-if="loading" class="model-overlay">
@@ -26,6 +26,15 @@
         ★ 异色
       </button>
     </div>
+
+    <!-- 视角坐标系：原点是默认视角，坐标轴是对应视角 -->
+    <ModelViewGizmo
+      v-if="viewGizmo && modelInfo && !loadError"
+      class="model-view-gizmo"
+      :engine="engineRef"
+      :view="currentView"
+      @select="showView"
+    />
 
     <!-- 右上角设置入口 -->
     <div v-if="!loadError" class="model-top-bar">
@@ -148,14 +157,16 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import {
   ModelViewerEngine,
   type AnimationItemInfo,
   type ExpressionChannelInfo,
   type LoadedModelInfo,
+  type ModelViewKey,
 } from '../model3d'
 import type { PokemonModelView } from '../types'
+import ModelViewGizmo from './ModelViewGizmo.vue'
 
 const props = defineProps<{
   modelName: string
@@ -166,12 +177,16 @@ const props = defineProps<{
   initialShowGrid?: boolean
   /** 默认相机正对模型正面平视，而不是略带俯角的 3/4 视角 */
   frontView?: boolean
+  /** 右下角显示视角坐标系：点原点回默认视角，点坐标轴转到对应视角 */
+  viewGizmo?: boolean
   /** 显示模型的哪一组可选部件（如霜奶仙的糖饰）；游戏里始终是第 0 组 */
   visibilityGroup?: number
 }>()
 
 const emit = defineEmits<{
   'update:shiny': [value: boolean]
+  /** 模型加载完成：带出模型信息（含贴图），供检查页面使用 */
+  loaded: [info: LoadedModelInfo]
 }>()
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
@@ -192,7 +207,17 @@ const showSettings = ref(false)
 const lightCoef = ref(0.6)
 const followCamera = ref(true)
 
+/** 选中的视角；用户自己拖动模型后不再高亮 */
+const currentView = ref<ModelViewKey | null>('default')
+
+/** 自动旋转时模型一直在转，没有哪个视角算选中 */
+function markCurrentView(key: ModelViewKey) {
+  currentView.value = autoRotate.value ? null : key
+}
+
 let engine: ModelViewerEngine | null = null
+/** The same engine for the template (the view gizmo follows it frame by frame) */
+const engineRef = shallowRef<ModelViewerEngine | null>(null)
 
 async function loadCurrentModel(name: string) {
   if (!engine || !name) return
@@ -211,6 +236,8 @@ async function loadCurrentModel(name: string) {
     playing.value = true
     engine.setPlaying(true)
     engine.setSpeed(speed.value)
+    markCurrentView('default')
+    emit('loaded', info)
   } catch (err) {
     loadError.value = err instanceof Error ? `模型加载失败：${err.message}` : '模型加载失败'
   } finally {
@@ -245,6 +272,7 @@ function onExprInput(expr: ExpressionChannelInfo, e: Event) {
 
 function onAutoRotateChange() {
   engine?.setAutoRotate(autoRotate.value)
+  if (autoRotate.value) currentView.value = null
 }
 
 function onGridChange() {
@@ -252,7 +280,14 @@ function onGridChange() {
 }
 
 function resetCamera() {
+  markCurrentView('default')
   engine?.frameModel()
+}
+
+function showView(key: ModelViewKey) {
+  markCurrentView(key)
+  if (key === 'default') engine?.frameModel()
+  else engine?.viewFrom(key)
 }
 
 function onSkeletonChange() {
@@ -287,6 +322,7 @@ onMounted(() => {
         followCamera: followCamera.value,
       },
     })
+    engineRef.value = engine
   } catch (err) {
     loadError.value = err instanceof Error ? err.message : '无法初始化 WebGL2 渲染器'
     return
@@ -299,7 +335,11 @@ watch(
   ([name, view], [prevName, prevView]) => {
     if (!engine || !name) return
     if (name !== prevName) loadCurrentModel(name)
-    else if (view !== prevView) engine.setModelView(view ?? null)
+    else if (view !== prevView) {
+      // only the look-at hints changed: the camera goes back to the default view
+      markCurrentView('default')
+      engine.setModelView(view ?? null)
+    }
   },
 )
 
@@ -312,6 +352,7 @@ watch(
 onBeforeUnmount(() => {
   engine?.dispose()
   engine = null
+  engineRef.value = null
 })
 </script>
 
@@ -432,6 +473,14 @@ onBeforeUnmount(() => {
   background: rgba(var(--accent-warm-rgb), 0.24);
   border-color: var(--accent-warm);
   color: var(--accent-warm);
+}
+
+/* 视角坐标系在右下角、动画栏的上面。坐标系的圆面比它的方框小 2px */
+.model-view-gizmo {
+  position: absolute;
+  right: 8px;
+  bottom: 58px;
+  z-index: 3;
 }
 
 .model-top-bar {

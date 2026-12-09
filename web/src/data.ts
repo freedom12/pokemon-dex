@@ -103,14 +103,10 @@ export const getPokemon = async (lang?: string): Promise<Pokemon[]> => {
   const colorHexMap = Object.fromEntries(colorEntries.map((c) => [c.id, c.color]))
   const colorNameMap = Object.fromEntries(colorEntries.map((c) => [c.id, c.name]))
   const rootMap = Object.fromEntries(rootData.map((r) => [r.id, r]))
-  const toModelView = (
-    centerY: number | undefined,
-    angles: number[] | undefined,
-    scale: number | undefined,
-  ): PokemonModelView | null =>
-    centerY === undefined && !angles
-      ? null
-      : { centerY, angleMin: angles?.[0] ?? -45, angleMax: angles?.[1] ?? 45, scale }
+  type ViewFields = { vc?: number; va?: number[]; s?: number }
+  // only an entry with a master-data row carries camera hints
+  const toModelView = ({ vc, va, s }: ViewFields): PokemonModelView | null =>
+    va ? { centerY: vc, angleMin: va[0], angleMax: va[1], scale: s } : null
   const data: Pokemon[] = localData.flatMap((local) => {
     const rootEntry = rootMap[local.id!]
     if (!rootEntry) return []
@@ -158,8 +154,9 @@ export const getPokemon = async (lang?: string): Promise<Pokemon[]> => {
       modelShiny: rootEntry.ms !== undefined ? rootEntry.ms : (rootEntry.m ? `${rootEntry.m}_rare` : ''),
       modelFemale: rootEntry.mf ?? '',
       modelShinyFemale: rootEntry.msf !== undefined ? rootEntry.msf : (rootEntry.mf ? `${rootEntry.mf}_rare` : ''),
-      modelView: toModelView(rootEntry.vc, rootEntry.va, rootEntry.s),
-      modelViewFemale: toModelView(rootEntry.vcf, rootEntry.vaf, rootEntry.sf),
+      modelView: toModelView(rootEntry),
+      // the female row's scale is only stored when it differs from the male one's
+      modelViewFemale: toModelView({ vc: rootEntry.vcf, va: rootEntry.vaf, s: rootEntry.sf ?? rootEntry.s }),
     }]
   })
   cache[key] = data

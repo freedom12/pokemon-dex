@@ -55,9 +55,9 @@ export interface Pokemon {
   modelViewFemale: PokemonModelView | null
 }
 
-/** 3D 模型的默认相机参数（pokemonModel.json 的 view* 字段） */
+/** 3D 模型的默认相机参数（pokemonModel.json 的行）；没有主数据行的条目（超极巨化）为 null */
 export interface PokemonModelView {
-  /** 注视点高度 viewCenterYFix（cm，自模型原点起算），缺失时前端回退到包围盒中心 */
+  /** 注视点高度 viewCenterYFix（cm，自模型原点起算） */
   centerY?: number
   /** 相机俯仰角限制 viewAngleMin / viewAngleMax（度，0 为水平） */
   angleMin: number

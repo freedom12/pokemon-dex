@@ -24,7 +24,7 @@ export default createRouter({
     { path: '/ptcg/set/:setId(.*)', component: () => import('./views/PtcgView.vue') },
     { path: '/ptcg/card/:id(.*)', component: () => import('./views/PtcgCardDetail.vue'), props: true },
     { path: '/about', component: () => import('./views/About.vue') },
-    // 临时页面：核对 pokemonModel.json 的模型字段，确认后可删除（连同 views/ModelFieldLab.vue 与 public/data/_dev/）
-    { path: '/lab/model-fields', component: () => import('./views/ModelFieldLab.vue') },
+    // 开发用页面：逐个检查 3D 模型的显示（views/DevModel.vue）
+    { path: '/dev/model', component: () => import('./views/DevModel.vue') },
   ],
 })

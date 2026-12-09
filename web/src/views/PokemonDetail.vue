@@ -37,6 +37,7 @@
             :model-view="activeModelView"
             :visibility-group="activeVisibilityGroup"
             :has-shiny="hasShinyModel"
+            view-gizmo
           />
           <template v-else>
             <a v-if="displayImage" :href="`https://wiki.52poke.com/wiki/${pokemon.name}`" target="_blank" rel="noopener">
