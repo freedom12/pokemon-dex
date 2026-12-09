@@ -35,7 +35,6 @@ import { homeViewerFraming } from './homeViewerFraming'
 import { prepareShader } from './shaderPatcher'
 import { PropertyBlock } from './propertyBlock'
 import { RenderPriority } from './renderPriority'
-import { stUniformOf } from './shaderProperty'
 
 interface Disposable {
   dispose(): void
@@ -82,6 +81,125 @@ function setMatUniform(u: THREE.IUniform<unknown> | undefined, m: THREE.Matrix4)
     u.value.copy(m)
   } else {
     u.value = m.elements
+  }
+}
+
+type UvAttribute = ReturnType<THREE.BufferGeometry['getAttribute']>
+
+/**
+ * Where a texture sample's coordinates come from in the MT shaders: one mesh UV set under an affine transform per
+ * axis, u' = u · s + o, as the shader computes it (`uv * _Xxx_ST.xy + _Xxx_ST.zw`, then the float offsets).
+ */
+interface UvTransform {
+  /** which `in_TEXCOORD{n}` the vertex shader picks for this sample */
+  set: number
+  su: number
+  ou: number
+  sv: number
+  ov: number
+}
+
+function isSameUv(a: UvTransform, b: UvTransform): boolean {
+  return a.set === b.set && a.su === b.su && a.ou === b.ou && a.sv === b.sv && a.ov === b.ov
+}
+
+/** What one pass's shader sees: the property block's values first, then the uniforms — what its draws sample with */
+interface PassValues {
+  vec4(name: string): [number, number, number, number] | null
+  float(name: string): number | null
+}
+
+function passValues(part: THREE.Mesh<THREE.BufferGeometry, THREE.RawShaderMaterial>): PassValues {
+  const uniforms = part.material.uniforms
+  const block = (part.userData as RuntimeMeshPartUserData).block
+  return {
+    vec4: (name) => {
+      const u = uniforms[name]
+      if (!u) return null
+      const driven = block.getVector(name)
+      return driven ? [driven.x, driven.y, driven.z, driven.w] : ((u.value as THREE.Vector4).toArray() as [number, number, number, number])
+    },
+    float: (name) => {
+      const u = uniforms[name]
+      if (!u) return null
+      const driven = block.getFloat(name)
+      if (driven !== null) return driven
+      return typeof u.value === 'number' ? u.value : null
+    },
+  }
+}
+
+const NO_ST: [number, number, number, number] = [1, 1, 0, 0]
+
+/**
+ * The UV transform a slot is sampled with, read off the shader programs. In the Standard shaders every slot takes
+ * the colour map's coordinates, `uv[_ColorMapUvIndex] * _Col0Tex_ST + _ColorBaseU/V` — the emission mask too,
+ * unless `_SwitchEmissionMaskTexUV` sends it to layer 1 — although the material stores its own scale / offset for
+ * each slot; `_L1Col0Tex` has its own. The sphere map is not sampled by mesh UVs. Fire, smoke, parallax height and
+ * displacement maps use their own `_ST` on their own UV set (fire and smoke scroll theirs). A slot the pass's shader
+ * does not declare gives null.
+ */
+function slotUvTransform(slot: string, v: PassValues): UvTransform | null {
+  // uv * st + offset, per axis
+  const axes = (st: [number, number, number, number] | null, du: number | null, dv: number | null) => {
+    const s = st ?? NO_ST
+    return { su: s[0], ou: s[2] + (du ?? 0), sv: s[1], ov: s[3] + (dv ?? 0) }
+  }
+  const sampled = (set: string, st: string, du: string, dv: string): UvTransform => ({
+    set: v.float(set) ?? 0,
+    ...axes(v.vec4(st), v.float(du), v.float(dv)),
+  })
+  const colour = () => sampled('_ColorMapUvIndex', '_Col0Tex_ST', '_ColorBaseU', '_ColorBaseV')
+  const layer1 = () => sampled('_Layer1UvIndex', '_L1Col0Tex_ST', '_Layer1BaseU', '_Layer1BaseV')
+
+  switch (slot) {
+    case '_Col0Tex':
+      return colour()
+    case '_L1Col0Tex':
+      return layer1()
+    case '_EmissionMaskTex':
+    case '_EmissionColorTex':
+      return (v.float(slot === '_EmissionMaskTex' ? '_SwitchEmissionMaskTexUV' : '_SwitchEmissionColorTexUV') ?? 0) <
+        0.5
+        ? colour()
+        : layer1()
+    case '_SphereMapTex':
+      return null
+    case '_GourndEffectMaskTex': {
+      // (uv * a + a.zw - colour offset * a.xy - g.zw) * g.xy
+      const a = v.vec4('_Col0Tex_ST')
+      const g = v.vec4('_GourndEffectMaskTex_ST')
+      if (!a || !g) return null
+      const cu = v.float('_ColorBaseU') ?? 0
+      const cv = v.float('_ColorBaseV') ?? 0
+      return {
+        set: v.float('_ColorMapUvIndex') ?? 0,
+        su: a[0] * g[0],
+        ou: (a[2] - cu * a[0] - g[2]) * g[0],
+        sv: a[1] * g[1],
+        ov: (a[3] - cv * a[1] - g[3]) * g[1],
+      }
+    }
+    default: {
+      const st = v.vec4(`${slot}_ST`)
+      if (!st) return null
+      const height = slot === '_ParallaxHeightMap'
+      const t = {
+        set: v.float(height ? '_HeightMapUvIndex' : `_${slot.replace(/Tex$/, '')}UvIndex`) ?? 0,
+        ...axes(st, height ? v.float('_HeightBaseU') : null, height ? v.float('_HeightBaseV') : null),
+      }
+      // (uv - translate) * scale, where the shader has them
+      const scroll = (s: number, o: number, axis: 'U' | 'V'): [number, number] => {
+        const n = `_${slot.replace(/Tex$/, '')}UV`
+        const translate = v.float(`${n}Translate${axis}`)
+        if (translate === null) return [s, o]
+        const k = v.float(`${n}Scale${axis}`) ?? 1
+        return [s * k, (o - translate) * k]
+      }
+      const [su, ou] = scroll(t.su, t.ou, 'U')
+      const [sv, ov] = scroll(t.sv, t.ov, 'V')
+      return { set: t.set, su, ou, sv, ov }
+    }
   }
 }
 
@@ -606,44 +724,44 @@ export class ModelViewerEngine {
   }
 
   /**
-   * The edges of the UV layout of every submesh whose material samples the texture, where the shader samples
-   * them: the stored `in_TEXCOORD0` under the scale / offset of the material slot as of the last frame — a
-   * ShaderProperty writing that slot's `_ST` overrides the material's own — and not wrapped into 0..1. Four
-   * numbers per edge: u and v of both ends. A submesh drawn by several passes shares one geometry, so each
-   * geometry is read once, and an edge is listed once however many triangles share it.
+   * The edges of the UV layout of every submesh whose material samples the texture, where the shader samples them:
+   * the mesh UV set its shader picks under the transform that shader applies to the slot (`slotUvTransform`), with
+   * the uniform values as of the last frame, and not wrapped into 0..1. Four numbers per edge: u and v of both
+   * ends. A submesh drawn by several passes shares one geometry, so each geometry is read once, a layout two slots
+   * share is listed once, and an edge is listed once however many triangles share it. Null when no shader samples
+   * the texture by mesh UVs (the sphere map).
    */
   private readMeshUvEdges(c: ActiveModelRuntime, file: string): Float32Array | null {
     const { model, meshes } = c.anim
     const materials = model.materials
     const out: number[] = []
     for (let mi = 0; mi < meshes.length; mi++) {
-      const read = new Set<THREE.BufferGeometry>()
+      const parts = new Map<THREE.BufferGeometry, THREE.Mesh<THREE.BufferGeometry, THREE.RawShaderMaterial>[]>()
       for (const part of meshes[mi].parts) {
-        const geo = part.geometry
-        if (read.has(geo)) continue
-        read.add(geo)
-        const ud = part.userData as RuntimeMeshPartUserData
-        const mat = materials[ud.submesh.material]
+        const list = parts.get(part.geometry)
+        if (list) list.push(part)
+        else parts.set(part.geometry, [part])
+      }
+      const vertexCount = meshes[mi].md.vertexCount
+      for (const [geo, passes] of parts) {
+        const submesh = (passes[0].userData as RuntimeMeshPartUserData).submesh
+        const mat = materials[submesh.material]
         const texSlots = mat ? Object.entries(mat.textures).filter(([, s]) => s.tex?.file === file) : []
-        if (!texSlots.length) continue
-        const uv = geo.getAttribute('in_TEXCOORD0')
         const index = geo.index
-        if (!uv || !index) continue
-        const values = uv.array as ArrayLike<number>
+        if (!texSlots.length || !index) continue
         const indices = index.array as ArrayLike<number>
-        const size = uv.itemSize
-        const vertexCount = meshes[mi].md.vertexCount
-        const drawn: number[][] = []
-        for (const [slotName, s] of texSlots) {
-          const driven = model.shaderDrivers.some(
-            (d) => d.mesh === mi && d.slot === ud.submesh.slot && stUniformOf(d.propertyType) === `${slotName}_ST`,
-          )
-            ? ud.block.getVector(`${slotName}_ST`)
-            : null
-          const st: [number, number, number, number] = driven ? [driven.x, driven.y, driven.z, driven.w] : s.st
-          // the same texture under the same transform in two slots is one layout
-          if (drawn.some((d) => d[0] === st[0] && d[1] === st[1] && d[2] === st[2] && d[3] === st[3])) continue
-          drawn.push([...st])
+        /** UV sets and transforms already drawn for this geometry */
+        const drawn: { uv: UvAttribute; t: UvTransform }[] = []
+        for (const [slot] of texSlots) {
+          // the first pass whose shader samples the slot
+          const part = passes.find((p) => p.material.uniforms[slot])
+          const t = part ? slotUvTransform(slot, passValues(part)) : null
+          if (!t) continue
+          const uv = geo.getAttribute(`in_TEXCOORD${t.set}`) ?? geo.getAttribute('in_TEXCOORD0')
+          if (!uv || drawn.some((d) => d.uv === uv && isSameUv(d.t, t))) continue
+          drawn.push({ uv, t })
+          const values = uv.array as ArrayLike<number>
+          const size = uv.itemSize
           const edges = new Set<number>()
           for (let i = 0; i + 2 < indices.length; i += 3) {
             for (let k = 0; k < 3; k++) {
@@ -653,10 +771,10 @@ export class ModelViewerEngine {
               if (edges.has(key)) continue
               edges.add(key)
               out.push(
-                values[a * size] * st[0] + st[2],
-                (size > 1 ? values[a * size + 1] : 0) * st[1] + st[3],
-                values[b * size] * st[0] + st[2],
-                (size > 1 ? values[b * size + 1] : 0) * st[1] + st[3],
+                values[a * size] * t.su + t.ou,
+                (size > 1 ? values[a * size + 1] : 0) * t.sv + t.ov,
+                values[b * size] * t.su + t.ou,
+                (size > 1 ? values[b * size + 1] : 0) * t.sv + t.ov,
               )
             }
           }

@@ -29,6 +29,11 @@ export class PropertyBlock {
     return this.vectors.get(name) ?? null
   }
 
+  /** The float last written under `name`; null when there is none */
+  getFloat(name: string): number | null {
+    return this.floats.get(name) ?? null
+  }
+
   /** Copies the values into a material's uniforms; names the shader does not declare are ignored, as in Unity */
   apply(uniforms: Uniforms): void {
     for (const [name, value] of this.floats) {

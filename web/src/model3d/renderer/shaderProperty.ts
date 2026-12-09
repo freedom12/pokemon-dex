@@ -7,21 +7,6 @@ const LAYER_ST = '_L1Col0Tex_ST'
 const GROUND_MASK_ST = '_GourndEffectMaskTex_ST'
 const DISPLACE_ST = '_DisplaceMap_ST'
 
-/** The `_ST` uniform each property type writes for its renderer material slot */
-const ST_UNIFORMS: Record<number, string> = {
-  [ShaderPropertyType.ColorUV]: COLOR_ST,
-  [ShaderPropertyType.LayerUV]: LAYER_ST,
-  [ShaderPropertyType.OverrideScaleColorUV]: COLOR_ST,
-  [ShaderPropertyType.SeparateColorUV]: COLOR_ST,
-  [ShaderPropertyType.GroundEffectMaskUV]: GROUND_MASK_ST,
-  [ShaderPropertyType.DisplacementUV]: DISPLACE_ST,
-}
-
-/** The `_ST` uniform a ShaderProperty writes, i.e. the texture slot whose scale / offset it drives; null when it writes none */
-export function stUniformOf(propertyType: number): string | null {
-  return ST_UNIFORMS[propertyType] ?? null
-}
-
 const tmpMat = new THREE.Matrix4()
 
 /**

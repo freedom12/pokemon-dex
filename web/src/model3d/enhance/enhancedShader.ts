@@ -69,29 +69,36 @@ function patchVertex(vs: string, caster: boolean): string | null {
   const main = vs.lastIndexOf('void main')
   if (main < 0 || vs.lastIndexOf('return;') < main) return null
 
-  const decl = caster
-    ? `uniform mat4 ${ENH_UNIFORMS.lightMatrix};
+  // the stage declares its matrices as vec4[4], so the product is written out as the Unity code does
+  const decl =
+    `vec4 _enhToWorld(vec4 p) {
+    return hlslcc_mtx4x4unity_ObjectToWorld[0] * p.xxxx + hlslcc_mtx4x4unity_ObjectToWorld[1] * p.yyyy
+         + hlslcc_mtx4x4unity_ObjectToWorld[2] * p.zzzz + hlslcc_mtx4x4unity_ObjectToWorld[3] * p.wwww;
+}
+` +
+    (caster
+      ? `uniform mat4 ${ENH_UNIFORMS.lightMatrix};
 uniform vec3 ${ENH_UNIFORMS.lightDir};
 uniform float ${ENH_UNIFORMS.normalBias};
 `
-    : `uniform mat4 ${ENH_UNIFORMS.shadowMatrix};
+      : `uniform mat4 ${ENH_UNIFORMS.shadowMatrix};
 centroid out highp vec3 vEnhWorld;
 centroid out highp vec4 vEnhShadow;
-`
+`)
   const body = caster
     ? `    { // dex enhanced render, ShadowCaster: the vertex is drawn from its inset position
         vec3 _enhN = normalize(vec3(
             dot(in_NORMAL0.xyz, hlslcc_mtx4x4unity_WorldToObject[0].xyz),
             dot(in_NORMAL0.xyz, hlslcc_mtx4x4unity_WorldToObject[1].xyz),
             dot(in_NORMAL0.xyz, hlslcc_mtx4x4unity_WorldToObject[2].xyz)));
-        vec4 _enhPos = hlslcc_mtx4x4unity_ObjectToWorld * vec4(in_POSITION0.xyz, 1.0);
+        vec4 _enhPos = _enhToWorld(vec4(in_POSITION0.xyz, 1.0));
         float _enhNdL = dot(_enhN, ${ENH_UNIFORMS.lightDir});
         _enhPos.xyz -= _enhN * (${ENH_UNIFORMS.normalBias} * sqrt(max(0.0, 1.0 - _enhNdL * _enhNdL)));
         gl_Position = ${ENH_UNIFORMS.lightMatrix} * _enhPos;
     }
 `
     : `    { // dex enhanced render: world position and shadow-map coordinate of the skinned vertex
-        vec4 _enhPos = hlslcc_mtx4x4unity_ObjectToWorld * vec4(in_POSITION0.xyz, 1.0);
+        vec4 _enhPos = _enhToWorld(vec4(in_POSITION0.xyz, 1.0));
         vEnhWorld = _enhPos.xyz;
         vEnhShadow = ${ENH_UNIFORMS.shadowMatrix} * vec4(_enhPos.xyz, 1.0);
     }
@@ -250,7 +257,7 @@ function patchFragment(fs: string): string | null {
   const withSpecular =
     withBlock.slice(0, atEncode) +
     'SV_Target0.rgb += _enhSpec * uEnhSpecular * uEnhSpecScale; ' +
-    withBlock.slice(atEncode + encode.length)
+    withBlock.slice(atEncode)
 
   // the emission mask's green channel, read where the stage samples the mask (`.xy`, or Gen9's `.xyw`)
   const withMask = withSpecular.replace(

@@ -384,10 +384,10 @@ export interface LoadedModelInfo {
   expressions: ExpressionChannelInfo[]
   textures: ModelTextureInfo[]
   /**
-   * The UV layout of every submesh whose material samples texture `index` of `textures`, where the shader
-   * samples it: the mesh's stored UVs under the material slot's scale and offset as of the last frame, and
-   * not wrapped into 0..1. Four numbers per edge: u and v of both ends. Read on each call; null when no
-   * mesh samples the texture.
+   * The UV layout of every submesh whose material samples texture `index` of `textures`, where the shader samples
+   * it: the mesh UV set the shader picks, under the transform that shader applies to the slot, with the uniform
+   * values as of the last frame, and not wrapped into 0..1. Four numbers per edge: u and v of both ends. Read on
+   * each call; null when no shader samples the texture by mesh UVs.
    */
   meshUvEdges: (textureIndex: number) => Float32Array | null
 }
