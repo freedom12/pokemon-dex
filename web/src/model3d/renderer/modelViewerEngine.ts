@@ -54,7 +54,8 @@ const DEFAULT_LIGHTING: LightingSettings = {
   azimuth: 35,
   elevation: 40,
   coefficient: 0.6,
-  antiGlare: 0,
+  // the game sets 1 (`<CoChangeLayer>d__109.Start`); at 0 MT/Bump adds its top light in full to already bright texels
+  antiGlare: 1,
   color: '#ffffff',
   followCamera: true,
 }
