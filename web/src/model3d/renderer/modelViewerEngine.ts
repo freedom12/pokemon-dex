@@ -8,11 +8,14 @@ import type {
   LightingSettings,
   LoadedModelInfo,
   ModelTextureInfo,
+  ModelViewKey,
   ModelViewParams,
   ModelViewPreset,
   PreparedShader,
   TextureInfo,
   ViewerEngineOptions,
+  ViewerExtension,
+  ViewerFrameContext,
 } from '../types'
 import {
   buildThreeClip,
@@ -32,6 +35,7 @@ import { homeViewerFraming } from './homeViewerFraming'
 import { prepareShader } from './shaderPatcher'
 import { PropertyBlock } from './propertyBlock'
 import { RenderPriority } from './renderPriority'
+import { stUniformOf } from './shaderProperty'
 
 interface Disposable {
   dispose(): void
@@ -124,6 +128,9 @@ export class ModelViewerEngine {
   private loadToken = 0
   private activeAbort: AbortController | null = null
   private readonly onError?: (error: Error) => void
+  private readonly extension?: ViewerExtension
+  /** what the extension is handed before every frame; one object, so that a frame does not allocate */
+  private readonly frameContext: ViewerFrameContext
 
   constructor(canvas: HTMLCanvasElement, options: ViewerEngineOptions = {}) {
     this.canvas = canvas
@@ -163,6 +170,16 @@ export class ModelViewerEngine {
     this.scene = new THREE.Scene()
     this.camera = new THREE.PerspectiveCamera(30, 1, 0.01, 1000)
     this.camera.position.set(0, 1, 4)
+
+    this.extension = options.extension
+    this.frameContext = {
+      renderer: this.renderer,
+      scene: this.scene,
+      camera: this.camera,
+      root: null,
+      bounds: new THREE.Box3(),
+      lightDir: this.lightState.worldDir,
+    }
 
     this.controls = new OrbitControls(this.camera, canvas)
     this.controls.enableDamping = true
@@ -214,11 +231,13 @@ export class ModelViewerEngine {
 
   /**
    * Loads a model by catalog name (e.g. "pm0001_00_00") from the remote repository.
-   * `view` carries the model's default camera hints (look-at height, pitch limits).
+   * `view` carries the model's default camera hints (look-at height, pitch limits). With `keepOrientation` a
+   * model that is already on show hands its camera angle to the new one; the first model gets the default view.
    */
   async loadModel(
     modelName: string,
     view: ModelViewParams | null = null,
+    keepOrientation = false,
   ): Promise<LoadedModelInfo | null> {
     if (this.disposed) return null
     const token = ++this.loadToken
@@ -241,7 +260,7 @@ export class ModelViewerEngine {
       if (this.disposed || token !== this.loadToken) return null
 
       const loadTimeMs = performance.now() - t0
-      return this.mountBuiltModel(built, loadTimeMs, view)
+      return this.mountBuiltModel(built, loadTimeMs, view, keepOrientation)
     } catch (err) {
       if (abort.signal.aborted || this.disposed || token !== this.loadToken) return null
       const error = err instanceof Error ? err : new Error(String(err))
@@ -264,8 +283,10 @@ export class ModelViewerEngine {
     built: BuiltModel,
     loadTimeMs: number,
     view: ModelViewParams | null,
+    keepOrientation = false,
   ): LoadedModelInfo {
     const { model, bin } = built
+    const hadModel = this.current !== null
     const f32 = (o: number, l: number) => new Float32Array(bin, o, l / 4)
     const u32 = (o: number, l: number) => new Uint32Array(bin, o, l / 4)
     const u16 = (o: number, l: number) => new Uint16Array(bin, o, l / 2)
@@ -302,18 +323,23 @@ export class ModelViewerEngine {
     }
     const texMap = new Map<string, THREE.Texture>()
     const textures: ModelTextureInfo[] = []
+    /** the files of `textures`, in the same order */
+    const textureFiles: string[] = []
     for (const info of texInfos.values()) {
       const mem = built.textures.get(info.file)
       if (!mem) continue
       const tex = createDataTextureFromBuffer(info, mem)
       texMap.set(info.file, tex)
       disposables.push(tex)
+      textureFiles.push(info.file)
       textures.push({
         name: info.name,
         width: mem.w,
         height: mem.h,
         srgb: info.srgb,
-        usedBy: textureUses.get(info.file) ?? [],
+        wrapU: info.wrapU,
+        wrapV: info.wrapV,
+        usedBy: [...(textureUses.get(info.file) ?? [])].sort(),
         rgba: mem.rgba,
       })
     }
@@ -543,7 +569,7 @@ export class ModelViewerEngine {
     anim.playClip(defaultClipIndex)
     // the default camera frames the whole default clip, so resetting it gives the same view at any frame
     const bounds = anim.sampleClipBounds()
-    this.current = {
+    const runtime: ActiveModelRuntime = {
       name: model.name,
       root,
       anim,
@@ -553,7 +579,9 @@ export class ModelViewerEngine {
       bounds,
       view,
     }
-    this.frameModel()
+    this.current = runtime
+    if (keepOrientation && hadModel) this.frameKeepingOrientation()
+    else this.frameModel()
 
     if (this.skelHelper) this.scene.remove(this.skelHelper)
     this.skelHelper = new THREE.SkeletonHelper(root)
@@ -570,7 +598,72 @@ export class ModelViewerEngine {
       defaultClipIndex,
       expressions: anim.getExpressionChannels(),
       textures,
+      meshUvEdges: (textureIndex: number) => {
+        const file = textureFiles[textureIndex]
+        return file ? this.readMeshUvEdges(runtime, file) : null
+      },
     }
+  }
+
+  /**
+   * The edges of the UV layout of every submesh whose material samples the texture, where the shader samples
+   * them: the stored `in_TEXCOORD0` under the scale / offset of the material slot as of the last frame — a
+   * ShaderProperty writing that slot's `_ST` overrides the material's own — and not wrapped into 0..1. Four
+   * numbers per edge: u and v of both ends. A submesh drawn by several passes shares one geometry, so each
+   * geometry is read once, and an edge is listed once however many triangles share it.
+   */
+  private readMeshUvEdges(c: ActiveModelRuntime, file: string): Float32Array | null {
+    const { model, meshes } = c.anim
+    const materials = model.materials
+    const out: number[] = []
+    for (let mi = 0; mi < meshes.length; mi++) {
+      const read = new Set<THREE.BufferGeometry>()
+      for (const part of meshes[mi].parts) {
+        const geo = part.geometry
+        if (read.has(geo)) continue
+        read.add(geo)
+        const ud = part.userData as RuntimeMeshPartUserData
+        const mat = materials[ud.submesh.material]
+        const texSlots = mat ? Object.entries(mat.textures).filter(([, s]) => s.tex?.file === file) : []
+        if (!texSlots.length) continue
+        const uv = geo.getAttribute('in_TEXCOORD0')
+        const index = geo.index
+        if (!uv || !index) continue
+        const values = uv.array as ArrayLike<number>
+        const indices = index.array as ArrayLike<number>
+        const size = uv.itemSize
+        const vertexCount = meshes[mi].md.vertexCount
+        const drawn: number[][] = []
+        for (const [slotName, s] of texSlots) {
+          const driven = model.shaderDrivers.some(
+            (d) => d.mesh === mi && d.slot === ud.submesh.slot && stUniformOf(d.propertyType) === `${slotName}_ST`,
+          )
+            ? ud.block.getVector(`${slotName}_ST`)
+            : null
+          const st: [number, number, number, number] = driven ? [driven.x, driven.y, driven.z, driven.w] : s.st
+          // the same texture under the same transform in two slots is one layout
+          if (drawn.some((d) => d[0] === st[0] && d[1] === st[1] && d[2] === st[2] && d[3] === st[3])) continue
+          drawn.push([...st])
+          const edges = new Set<number>()
+          for (let i = 0; i + 2 < indices.length; i += 3) {
+            for (let k = 0; k < 3; k++) {
+              const a = indices[i + k]
+              const b = indices[i + ((k + 1) % 3)]
+              const key = Math.min(a, b) * vertexCount + Math.max(a, b)
+              if (edges.has(key)) continue
+              edges.add(key)
+              out.push(
+                values[a * size] * st[0] + st[2],
+                (size > 1 ? values[a * size + 1] : 0) * st[1] + st[3],
+                values[b * size] * st[0] + st[2],
+                (size > 1 ? values[b * size + 1] : 0) * st[1] + st[3],
+              )
+            }
+          }
+        }
+      }
+    }
+    return out.length ? new Float32Array(out) : null
   }
 
   clearModel(): void {
@@ -592,13 +685,39 @@ export class ModelViewerEngine {
    * (the Gigantamax forms have no master-data row) is framed by its extent over its whole default clip instead.
    */
   frameModel(): void {
+    this.aim(this.viewDirection, false)
+  }
+
+  /**
+   * Frames the model like frameModel does, but from the direction the camera looks from right now. Switching
+   * models keeps the angle the user turned to; the look-at point and the distance follow the new model.
+   */
+  frameKeepingOrientation(): void {
+    const direction = this.camera.position.clone().sub(this.controls.target)
+    if (direction.lengthSq() < 1e-12) direction.copy(this.viewDirection)
+    this.aim(direction.normalize(), true)
+  }
+
+  /** Which standard view the camera is on: the default view or one of the presets; null when it was turned away from all of them */
+  currentViewKey(): ModelViewKey | null {
+    const direction = this.camera.position.clone().sub(this.controls.target).normalize()
+    if (direction.distanceToSquared(this.viewDirection) < 1e-6) return 'default'
+    for (const preset of Object.keys(VIEW_DIRECTIONS) as ModelViewPreset[]) {
+      if (direction.distanceToSquared(VIEW_DIRECTIONS[preset]) < 1e-6) return preset
+    }
+    return null
+  }
+
+  private aim(direction: THREE.Vector3, keepAngle: boolean): void {
     const c = this.current
     const f = this.framing()
     if (!c || !f) return
     c.root.rotation.y = 0
     this.applyViewLimits(c.view)
+    // an angle kept from the model before can be steeper than this model's upper limit (the top view): it stays reachable
+    if (keepAngle && direction.y > Math.cos(this.controls.minPolarAngle)) this.controls.minPolarAngle = 0
     this.controls.target.copy(f.target)
-    this.camera.position.copy(f.target).addScaledVector(this.viewDirection, f.dist)
+    this.camera.position.copy(f.target).addScaledVector(direction, f.dist)
     this.camera.near = f.dist / 100
     this.camera.far = f.dist * 100
     this.camera.updateProjectionMatrix()
@@ -678,11 +797,15 @@ export class ModelViewerEngine {
     this.controls.maxPolarAngle = toPolar(view?.angleMin ?? -45)
   }
 
-  /** Re-aims the default camera with new view hints (e.g. the female model's look-at height) */
-  setModelView(view: ModelViewParams | null): void {
+  /**
+   * Re-aims the camera with new view hints (e.g. the female model's look-at height); it goes back to the default
+   * view unless the current angle is to be kept.
+   */
+  setModelView(view: ModelViewParams | null, keepOrientation = false): void {
     if (!this.current) return
     this.current.view = view
-    this.frameModel()
+    if (keepOrientation) this.frameKeepingOrientation()
+    else this.frameModel()
   }
 
   /**
@@ -785,6 +908,14 @@ export class ModelViewerEngine {
       this.lightState.worldDir.copy(this.lightState.localDir).normalize()
     }
     this.controls.update()
+    // the render extension (enhanced rendering) draws its own passes and picks the model's materials right here
+    if (this.extension) {
+      const frame = this.frameContext
+      frame.root = this.current?.root ?? null
+      if (this.current) frame.bounds.copy(this.current.bounds)
+      else frame.bounds.makeEmpty()
+      this.extension.beforeFrame(frame)
+    }
     this.renderer.render(this.scene, this.camera)
     for (const fn of this.frameListeners) fn()
   }

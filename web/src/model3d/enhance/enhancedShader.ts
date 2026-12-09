@@ -1,0 +1,290 @@
+// ─── 增强渲染：着色器补丁 ──────────────────────────────────────────────────────
+//
+// Rewrites the Unity shader sources the viewer has prepared (shaderPatcher.prepareShader's output) into their
+// enhanced form. The original sources are not touched: an enhanced material is a clone of the original that swaps
+// in this output from onBeforeCompile.
+//
+// Every injected name starts with `uEnh` / `vEnh` / `_enh`, away from the names HLSLcc generates (u_xlat*,
+// vs_TEXCOORD*, ...).
+//
+// Only four structures are hooked, each a fixed shape of this shader family (checked on 2026-12-09 against the
+// 31 variants the catalog's 3129 models draw with — enhancedRender.ts says which families are covered):
+//   1. the end of the vertex stage's main: after the skinning prologue `in_POSITION0` / `in_NORMAL0` are the
+//      skinned vertex and nothing writes them again
+//   2. the toon light of the fragment stage: `L = max(1 - coef * (1 - saturate(N.L)), 0)`, its Gen9 form
+//      `saturate(1 - coef * N.L)`, or plain `saturate(N.L)` (MT/Standard2nd)
+//   3. the fragment stage's sample of the emission mask
+//   4. the sRGB encoding in front of the fragment stage's output (the line shaderPatcher.encodeSrgbOutput adds)
+
+export interface EnhancedShaders {
+  /** the surface: the game's shading plus the shadow term and the physically based highlight */
+  vs: string
+  fs: string
+  /** the game's ShadowCaster pass: the same vertex transform, inset along the normal, depth only */
+  casterVs: string
+}
+
+/** Names of the uniforms the patch adds; the ones under `shared` are the same objects in every enhanced material */
+export const ENH_UNIFORMS = {
+  shadowMap: 'uEnhShadowMap',
+  /** x: the share of light a shadowed point keeps (`_LightShadowData.x`), y: depth bias, z: filter radius in shadow-map texels of UV */
+  shadowParams: 'uEnhShadowParams',
+  /** world → shadow-map coordinates */
+  shadowMatrix: 'uEnhShadowMatrix',
+  /** world → clip, for the caster */
+  lightMatrix: 'uEnhLightMatrix',
+  lightDir: 'uEnhLightDir',
+  normalBias: 'uEnhNormalBias',
+  specular: 'uEnhSpecular',
+  specularScale: 'uEnhSpecScale',
+} as const
+
+/** Fragment stage of the caster: colour writes are off, so the output does not matter */
+export const CASTER_FS = String.raw`precision highp float;
+precision highp int;
+layout(location = 0) out mediump vec4 SV_Target0;
+void main() {
+    SV_Target0 = vec4(1.0);
+}
+`
+
+const OBJECT_TO_WORLD = /uniform\s+vec4 hlslcc_mtx4x4unity_ObjectToWorld\[4\];/
+const WORLD_TO_OBJECT = /uniform\s+vec4 hlslcc_mtx4x4unity_WorldToObject\[4\];/
+// injectSkinning renames the inputs to `a_*` and declares the names the Unity code reads as plain variables
+const SKINNED_POSITION = /\bvec4 in_POSITION0;/
+const SKINNED_NORMAL = /\bvec3 in_NORMAL0;/
+
+/** An HLSLcc left-hand side: a temporary, with or without a swizzle (`u_xlat16_5` or `u_xlat16_5.x`) */
+const VAR = String.raw`[A-Za-z_]\w*(?:\.\w+)?`
+
+/**
+ * Vertex stage: in front of main's last return, the world position and the shadow-map coordinate of the skinned
+ * vertex. With `caster` the result is the game's ShadowCaster stage, whose vertex code insets the caster along
+ * its normal by `normalBias * sqrt(1 - (N.L)^2)` (Unity's `UnityClipSpaceShadowCasterPos`: `wPos.xyz -= wNormal *
+ * normalBias`): a caster pushed away from the light does not shadow the surface it lies on.
+ */
+function patchVertex(vs: string, caster: boolean): string | null {
+  if (!OBJECT_TO_WORLD.test(vs) || !SKINNED_POSITION.test(vs)) return null
+  if (caster && (!SKINNED_NORMAL.test(vs) || !WORLD_TO_OBJECT.test(vs))) return null
+  const main = vs.lastIndexOf('void main')
+  if (main < 0 || vs.lastIndexOf('return;') < main) return null
+
+  const decl = caster
+    ? `uniform mat4 ${ENH_UNIFORMS.lightMatrix};
+uniform vec3 ${ENH_UNIFORMS.lightDir};
+uniform float ${ENH_UNIFORMS.normalBias};
+`
+    : `uniform mat4 ${ENH_UNIFORMS.shadowMatrix};
+centroid out highp vec3 vEnhWorld;
+centroid out highp vec4 vEnhShadow;
+`
+  const body = caster
+    ? `    { // dex enhanced render, ShadowCaster: the vertex is drawn from its inset position
+        vec3 _enhN = normalize(vec3(
+            dot(in_NORMAL0.xyz, hlslcc_mtx4x4unity_WorldToObject[0].xyz),
+            dot(in_NORMAL0.xyz, hlslcc_mtx4x4unity_WorldToObject[1].xyz),
+            dot(in_NORMAL0.xyz, hlslcc_mtx4x4unity_WorldToObject[2].xyz)));
+        vec4 _enhPos = hlslcc_mtx4x4unity_ObjectToWorld * vec4(in_POSITION0.xyz, 1.0);
+        float _enhNdL = dot(_enhN, ${ENH_UNIFORMS.lightDir});
+        _enhPos.xyz -= _enhN * (${ENH_UNIFORMS.normalBias} * sqrt(max(0.0, 1.0 - _enhNdL * _enhNdL)));
+        gl_Position = ${ENH_UNIFORMS.lightMatrix} * _enhPos;
+    }
+`
+    : `    { // dex enhanced render: world position and shadow-map coordinate of the skinned vertex
+        vec4 _enhPos = hlslcc_mtx4x4unity_ObjectToWorld * vec4(in_POSITION0.xyz, 1.0);
+        vEnhWorld = _enhPos.xyz;
+        vEnhShadow = ${ENH_UNIFORMS.shadowMatrix} * vec4(_enhPos.xyz, 1.0);
+    }
+`
+  const withDecl = vs.slice(0, main) + decl + vs.slice(main)
+  const at = withDecl.lastIndexOf('return;')
+  return withDecl.slice(0, at) + body + withDecl.slice(at)
+}
+
+/** Where a fragment stage's toon light is and which variables hold its normal and its factor */
+interface ToonLight {
+  /** the shading normal, a swizzled variable such as `u_xlat16_2.xyz` */
+  normal: string
+  /** the variable that holds the light factor once the hooked lines are done */
+  light: string
+  /** the factor is `saturate(N.L)` itself (MT/Standard2nd) */
+  lambert: boolean
+}
+
+/**
+ * MT/Standard1st, MT/Bump, MT/Displacement, MT/GroundEffect1st:
+ *     A = dot(N.xyz, _WorldSpaceLightPos0.xyz);  A = clamp(A, 0.0, 1.0);
+ *     B = A * _GlobalLightCoefficient + (-_GlobalLightCoefficient);  B = B + 1.0;  B = max(B, 0.0);
+ * MT/StandardGen9 leaves out the clamp on the dot and ends in `clamp(B, 0.0, 1.0)`. The compiler may switch
+ * variables between the lines (`u_xlat1.x` to `u_xlat16_26`), so each one is matched on its own.
+ */
+const TOON_COEFFICIENT = new RegExp(
+  [
+    String.raw`(${VAR}) = dot\((${VAR})\.(\w+), _WorldSpaceLightPos0\.xyz\);\n`,
+    String.raw`[ \t]*(?:(${VAR}) = clamp\(\1, 0\.0, 1\.0\);\n[ \t]*)?`,
+    String.raw`(${VAR}) = (?:\4|\1) \* _GlobalLightCoefficient \+ \(-_GlobalLightCoefficient\);\n`,
+    String.raw`[ \t]*\5 = \5 \+ 1\.0;\n`,
+    String.raw`[ \t]*\5 = (?:max\(\5, 0\.0\)|clamp\(\5, 0\.0, 1\.0\));`,
+  ].join(''),
+  'g',
+)
+
+/** MT/Standard2nd: `A = dot(N.xyz, _WorldSpaceLightPos0.xyz); A = clamp(A, 0.0, 1.0);` and A is the light */
+const TOON_LAMBERT = new RegExp(
+  String.raw`(${VAR}) = dot\((${VAR})\.(\w+), _WorldSpaceLightPos0\.xyz\);\n[ \t]*\1 = clamp\(\1, 0\.0, 1\.0\);`,
+  'g',
+)
+
+/** The toon light of `fs`: where it is and which variables hold its normal and its factor; null without one */
+function findToonLight(fs: string): { toon: ToonLight; match: RegExpExecArray } | null {
+  TOON_COEFFICIENT.lastIndex = 0
+  const coefficient = TOON_COEFFICIENT.exec(fs)
+  if (coefficient) {
+    return {
+      toon: { normal: `${coefficient[2]}.${coefficient[3]}`, light: coefficient[5], lambert: false },
+      match: coefficient,
+    }
+  }
+  // the Lambert form is how the coefficient form begins, so it only counts when that one is absent
+  TOON_LAMBERT.lastIndex = 0
+  const lambert = TOON_LAMBERT.exec(fs)
+  if (!lambert) return null
+  return { toon: { normal: `${lambert[2]}.${lambert[3]}`, light: lambert[1], lambert: true }, match: lambert }
+}
+
+const hasUniform = (fs: string, glslType: 'float' | 'int' | 'vec3' | 'vec4', name: string): boolean =>
+  new RegExp(String.raw`uniform\s+(?:(?:lowp|mediump|highp)\s+)?${glslType} ${name};`).test(fs)
+
+/**
+ * The shadow term of the game's own shader. Its `DIRECTIONAL SHADOWS_SCREEN` variants scale the toon factor by
+ * `max((atten - 1) * saturate(N.L) + 1, 0)` with `atten = raw * (1 - _LightShadowData.x) + _LightShadowData.x`
+ * (MT/Bump: `u_xlat1.x = textureLod(hlslcc_zcmp_ShadowMapTexture, txVec0, 0.0); u_xlat9 = (-_LightShadowData.x) + 1.0;
+ * u_xlat1.x = u_xlat1.x * u_xlat9 + _LightShadowData.x; u_xlat16_27 = u_xlat1.x + -1.0; u_xlat16_4.x = dot(N, L);
+ * u_xlat16_4.x = clamp(u_xlat16_4.x, 0.0, 1.0); u_xlat16_27 = u_xlat16_4.x * u_xlat16_27 + 1.0; ... L = u_xlat16_27 * L`),
+ * so `uEnhShadowParams.x` is `_LightShadowData.x`: the share of light a shadowed point keeps. The game samples
+ * once (hard shadows); here every sample is the hardware's bilinear comparison and the 3x3 samples soften the edge.
+ */
+function shadowLines(light: string): string[] {
+  const tap = (x: number, y: number) =>
+    `textureLod(${ENH_UNIFORMS.shadowMap}, vec3(_enhSC.xy + _enhO * vec2(${x}.0, ${y}.0), _enhSC.z - uEnhShadowParams.y), 0.0)`
+  const taps = [
+    [0, 0],
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [1, 1],
+    [1, -1],
+    [-1, 1],
+    [-1, -1],
+  ]
+    .map(([x, y]) => tap(x, y))
+    .join(' + ')
+  return [
+    '        vec3 _enhSC = vEnhShadow.xyz;',
+    '        float _enhRaw = 1.0;',
+    '        // outside the shadow map nothing is shadowed',
+    '        if (uEnhShadowParams.x < 1.0 && _enhSC.x >= 0.0 && _enhSC.x <= 1.0 && _enhSC.y >= 0.0 && _enhSC.y <= 1.0 && _enhSC.z <= 1.0) {',
+    '            vec2 _enhO = vec2(uEnhShadowParams.z);',
+    `            _enhRaw = (${taps}) * 0.111111;`,
+    '        }',
+    '        float _enhAtten = _enhRaw * (1.0 - uEnhShadowParams.x) + uEnhShadowParams.x;',
+    `        ${light} = max((_enhAtten - 1.0) * _enhNdL + 1.0, 0.0) * ${light};`,
+  ]
+}
+
+/**
+ * A Cook-Torrance highlight from the light the stage shades with. The assets have no roughness or metal maps, so
+ * the roughness is the one whose Blinn-Phong lobe matches the material's exponent (`sqrt(2 / (shininess + 2))`)
+ * and the strength is the material's highlight scale (`uEnhSpecScale`). F0 is a dielectric's 0.04. The factor
+ * 3.14159265 puts the light on the scale of the game's shading, where a white surface facing the light is 1.
+ * The visibility term is Filament's `0.5 / mix(2 NoL NoV, NoL + NoV, roughness)`.
+ */
+const SPECULAR_LINES = [
+  '        vec3 _enhV = normalize(_WorldSpaceCameraPos.xyz - vEnhWorld);',
+  '        vec3 _enhH = normalize(_enhL + _enhV);',
+  '        float _enhNdV = clamp(dot(_enhN, _enhV), 1.0e-4, 1.0);',
+  '        float _enhNdH = clamp(dot(_enhN, _enhH), 0.0, 1.0);',
+  '        float _enhRough = sqrt(2.0 / (max(_SpecularPower, 1.0e-4) + 2.0));',
+  '        float _enhA2 = _enhRough * _enhRough * _enhRough * _enhRough;',
+  '        float _enhD = _enhA2 / (3.14159265 * pow(_enhNdH * _enhNdH * (_enhA2 - 1.0) + 1.0, 2.0) + 1.0e-7);',
+  '        float _enhVis = 0.5 / mix(2.0 * _enhNdL * _enhNdV, _enhNdL + _enhNdV, _enhRough);',
+  '        float _enhF = 0.04 + 0.96 * pow(1.0 - clamp(dot(_enhV, _enhH), 0.0, 1.0), 5.0);',
+  "        // the game masks its highlight with the emission mask's green channel where the material has one",
+  '        float _enhMask = clamp(_enhEmiG + float(1 - _SpecularMaskEnable), 0.0, 1.0);',
+  '        _enhSpec = (_enhD * _enhVis * _enhF * _enhNdL * 3.14159265 * _enhAtten * _enhMask) * _LightColor0.xyz;',
+]
+
+function patchFragment(fs: string): string | null {
+  const found = findToonLight(fs)
+  if (!found) return null
+  const main = fs.lastIndexOf('void main')
+  if (main < 0) return null
+  const open = 'void main()\n{\n'
+  if (!fs.startsWith(open, main)) return null
+  const encode = 'SV_Target0.rgb = _lin2srgb(SV_Target0.rgb); '
+  const encoded = fs.lastIndexOf(encode)
+  if (encoded < main) return null
+
+  const specular =
+    hasUniform(fs, 'vec3', '_WorldSpaceCameraPos') &&
+    hasUniform(fs, 'vec4', '_LightColor0') &&
+    hasUniform(fs, 'float', '_SpecularPower') &&
+    hasUniform(fs, 'int', '_SpecularMaskEnable')
+  const block = [
+    "    { // dex enhanced render: the game's shadow term in its toon light, then a physically based highlight",
+    `        vec3 _enhN = normalize(${found.toon.normal});`,
+    '        vec3 _enhL = _WorldSpaceLightPos0.xyz;',
+    '        float _enhNdL = clamp(dot(_enhN, _enhL), 0.0, 1.0);',
+    ...shadowLines(found.toon.light),
+    ...(specular ? SPECULAR_LINES : []),
+    '    }',
+    '',
+  ].join('\n')
+  // the hooked lines are the stage's first toon light, so the block is spliced in behind them by offset
+  const end = found.match.index + found.match[0].length
+  const withBlock = fs.slice(0, end) + '\n' + block + fs.slice(end)
+
+  // the highlight is added in front of the sRGB encoding, i.e. to the linear colour
+  const atEncode = withBlock.lastIndexOf(encode)
+  const withSpecular =
+    withBlock.slice(0, atEncode) +
+    'SV_Target0.rgb += _enhSpec * uEnhSpecular * uEnhSpecScale; ' +
+    withBlock.slice(atEncode + encode.length)
+
+  // the emission mask's green channel, read where the stage samples the mask (`.xy`, or Gen9's `.xyw`)
+  const withMask = withSpecular.replace(
+    new RegExp(String.raw`^([ \t]*)(${VAR}) = texture\(_EmissionMaskTex, ${VAR}\)\.\w+;\n`, 'gm'),
+    (whole: string, indent: string, sampled: string) =>
+      // the channel is read from the variable itself, which also holds a swizzle on the left of the sample
+      `${whole}${indent}_enhEmiG = ${sampled.replace(/\.\w+$/, '')}.y;\n`,
+  )
+
+  const head = `uniform highp sampler2DShadow ${ENH_UNIFORMS.shadowMap};
+uniform vec4 ${ENH_UNIFORMS.shadowParams};
+uniform float ${ENH_UNIFORMS.specular};
+uniform float ${ENH_UNIFORMS.specularScale};
+centroid in highp vec3 vEnhWorld;
+centroid in highp vec4 vEnhShadow;
+`
+  return (
+    withMask.slice(0, main) +
+    head +
+    open +
+    '    float _enhEmiG = 0.0;\n    vec3 _enhSpec = vec3(0.0);\n' +
+    withMask.slice(main + open.length)
+  )
+}
+
+/**
+ * Rewrites a prepared Unity shader pair into its enhanced form. Returns null for a stage pair the enhancement
+ * does not hook into: the fire and smoke effects have no toon light, and a pair without the structures above is
+ * left alone.
+ */
+export function patchEnhancedShaders(vs: string, fs: string): EnhancedShaders | null {
+  const surfaceVs = patchVertex(vs, false)
+  const casterVs = patchVertex(vs, true)
+  const surfaceFs = surfaceVs && casterVs ? patchFragment(fs) : null
+  if (!surfaceVs || !casterVs || !surfaceFs) return null
+  return { vs: surfaceVs, fs: surfaceFs, casterVs }
+}

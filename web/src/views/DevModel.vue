@@ -72,17 +72,21 @@
               <RouterLink v-if="selected" :to="`/pokemon/${selected.id}`" target="_blank">详情页</RouterLink>
             </div>
           </header>
-          <!-- 与详情页相同的默认取景：按原游戏的固定机位，不是包围盒 -->
-          <div class="dev-viewer">
-            <PokemonModelViewer
-              :model-name="preview.model"
-              :model-view="preview.view"
-              :has-shiny="!!preview.shiny"
-              :visibility-group="preview.group"
-              view-gizmo
-              v-model:shiny="shiny"
-              @loaded="onLoaded"
-            />
+          <div class="dev-stage-body">
+            <!-- 与详情页相同的默认取景：按原游戏的固定机位，不是包围盒 -->
+            <div class="dev-viewer">
+              <PokemonModelViewer
+                :model-name="preview.model"
+                :model-view="preview.view"
+                :has-shiny="!!preview.shiny"
+                :visibility-group="preview.group"
+                view-gizmo
+                keep-view
+                v-model:shiny="shiny"
+                @loaded="onLoaded"
+              />
+            </div>
+            <TextureInspector :texture="shown?.texture ?? null" :edges="shown?.edges ?? null" />
           </div>
         </template>
         <div v-else class="dev-message">点击左侧任意一只宝可梦</div>
@@ -94,16 +98,21 @@
           <span class="dev-count">{{ textures.length }}</span>
         </header>
         <div v-if="textures.length" class="dev-texture-grid">
-          <figure v-for="(t, i) in textures" :key="`${i}:${t.name}`" class="dev-texture">
-            <div class="dev-texture-img">
+          <button
+            v-for="(t, i) in textures"
+            :key="`${i}:${t.name}`"
+            type="button"
+            class="dev-texture"
+            :class="{ active: i === textureIndex }"
+            @click="textureIndex = i"
+          >
+            <span class="dev-texture-img">
               <ModelTextureThumb :texture="t" />
-            </div>
-            <figcaption>
-              <div class="dev-texture-name" :title="t.name">{{ t.name }}</div>
-              <div class="dev-texture-meta">{{ t.width }} × {{ t.height }} · {{ t.srgb ? 'sRGB' : '线性' }}</div>
-              <div class="dev-texture-uses" :title="t.usedBy.join('，')">{{ t.usedBy.join('，') }}</div>
-            </figcaption>
-          </figure>
+            </span>
+            <span class="dev-texture-name" :title="t.name">{{ t.name }}</span>
+            <span class="dev-texture-meta">{{ t.width }} × {{ t.height }} · {{ t.srgb ? 'sRGB' : '线性' }}</span>
+            <span class="dev-texture-uses" :title="t.usedBy.join('，')">{{ t.usedBy.join('，') }}</span>
+          </button>
         </div>
         <div v-else-if="preview" class="dev-message">
           {{ texturesPending ? '贴图随模型一起加载' : '这个模型没有贴图' }}
@@ -114,15 +123,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import ModelTextureThumb from '../components/ModelTextureThumb.vue'
+import TextureInspector from '../components/TextureInspector.vue'
 import { getPokemon } from '../data'
 import type { LoadedModelInfo, ModelTextureInfo } from '../model3d'
 import type { Pokemon, PokemonModelView } from '../types'
 
 /**
  * 开发用页面：逐个检查 3D 模型的显示。左侧是图鉴里有模型的全部条目（含没有主数据行的超极巨化），
- * 右上是与详情页相同的模型视图，右下是该模型用到的贴图。
+ * 右上是与详情页相同的模型视图，它的右边是选中的贴图和网格的 UV，右下是该模型用到的贴图。
  */
 
 const PokemonModelViewer = defineAsyncComponent(() => import('../components/PokemonModelViewer.vue'))
@@ -187,8 +197,26 @@ const wanted = computed(() => {
 })
 
 const preview = ref<Preview | null>(null)
-const textures = ref<ModelTextureInfo[]>([])
+const textures = shallowRef<ModelTextureInfo[]>([])
 const texturesPending = ref(false)
+/** 选中的贴图在 `textures` 里的位置 */
+const textureIndex = ref(-1)
+const loadedInfo = shallowRef<LoadedModelInfo | null>(null)
+/** 纹理窗口里的一张：选中的那张，下一个模型加载期间也留着它 */
+const shown = shallowRef<{ texture: ModelTextureInfo; edges: Float32Array | null } | null>(null)
+
+const selectedTexture = computed(() => textures.value[textureIndex.value] ?? null)
+const selectedEdges = computed(() => {
+  const t = selectedTexture.value
+  const info = loadedInfo.value
+  if (!t || !info) return null
+  const i = info.textures.indexOf(t)
+  return i < 0 ? null : info.meshUvEdges(i)
+})
+
+watch([selectedTexture, selectedEdges], ([texture, edges]) => {
+  if (texture) shown.value = { texture, edges }
+})
 
 // 连续按键时不要每个模型都下载一遍，稍等一下再加载 3D 视图
 let previewTimer: number | undefined
@@ -203,9 +231,17 @@ watch(wanted, (next) => {
   }, 150)
 })
 
+/** 贴图按名称排：逐个切换模型时，同名部位的贴图总在同一格，不随材质的先后变动 */
+function byName(a: ModelTextureInfo, b: ModelTextureInfo): number {
+  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+}
+
 function onLoaded(info: LoadedModelInfo) {
-  textures.value = info.textures
+  loadedInfo.value = info
+  textures.value = [...info.textures].sort(byName)
   texturesPending.value = false
+  // 每换一个模型都从第一张贴图看起
+  textureIndex.value = info.textures.length ? 0 : -1
 }
 
 function select(id: string) {
@@ -449,13 +485,18 @@ onBeforeUnmount(() => {
   color: var(--accent);
 }
 
-/* 视图横向留白过多时限制宽度，模型不至于显得太小 */
-.dev-viewer {
+/* 模型视图占一半宽度，另一半是选中的贴图 */
+.dev-stage-body {
   flex: 1;
-  width: 100%;
-  max-width: 1100px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
   min-height: 0;
-  margin: 0 auto;
+}
+
+.dev-viewer {
+  min-width: 0;
+  min-height: 0;
 }
 
 .dev-textures {
@@ -483,8 +524,27 @@ onBeforeUnmount(() => {
 }
 
 .dev-texture {
+  display: block;
   min-width: 0;
-  margin: 0;
+  padding: 6px;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.15s var(--ease-out),
+    background-color 0.15s var(--ease-out);
+}
+
+.dev-texture:hover {
+  background: rgba(var(--accent-rgb), 0.08);
+}
+
+.dev-texture.active {
+  border-color: var(--accent);
 }
 
 /* 棋盘格衬出贴图的透明部分；高度随视口收缩，矮屏上一行卡片也放得下 */
@@ -500,6 +560,7 @@ onBeforeUnmount(() => {
 }
 
 .dev-texture-name {
+  display: block;
   margin-top: 6px;
   font-family: ui-monospace, Consolas, monospace;
   font-size: 12px;
@@ -509,6 +570,7 @@ onBeforeUnmount(() => {
 }
 
 .dev-texture-meta {
+  display: block;
   font-size: 12px;
   color: var(--text2);
 }
@@ -551,8 +613,12 @@ onBeforeUnmount(() => {
     max-height: 50vh;
   }
 
-  .dev-viewer {
-    flex: none;
+  .dev-stage-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dev-viewer,
+  .tex-inspector {
     height: 70vw;
     max-height: 420px;
   }

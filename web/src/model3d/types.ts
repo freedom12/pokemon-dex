@@ -1,5 +1,7 @@
 // ─── 3D 模型引擎核心类型定义 ────────────────────────────────────────────────
 
+import type * as THREE from 'three'
+
 export interface CatalogModelEntry {
   name: string
   group: string
@@ -331,6 +333,30 @@ export interface ViewerEngineOptions {
   lighting?: Partial<LightingSettings>
   /** 错误回调 */
   onError?: (error: Error) => void
+  /** 渲染扩展（如增强渲染，见 enhance/enhancedRender）；缺省时引擎只按原版渲染 */
+  extension?: ViewerExtension
+}
+
+/** 引擎每帧交给渲染扩展的画面。对象都是引擎自己的，扩展只读；每帧是同一个实例 */
+export interface ViewerFrameContext {
+  renderer: THREE.WebGLRenderer
+  scene: THREE.Scene
+  camera: THREE.PerspectiveCamera
+  /** 当前模型的根节点；没有模型时为 null */
+  root: THREE.Group | null
+  /** 模型在默认动作全程的包围盒（根节点空间）；没有模型时为空包围盒 */
+  bounds: THREE.Box3
+  /** 指向光源的方向（世界空间），即模型着色器计算光照用的那一个 */
+  lightDir: THREE.Vector3
+}
+
+/**
+ * 引擎渲染之上的可选叠加层（增强渲染）。引擎每帧在姿势、相机、光照都更新完之后、正式绘制之前调用
+ * `beforeFrame`；扩展可以在自己的渲染目标里画自己的通道，也可以给模型网格换材质，除此之外引擎的
+ * 渲染不变。没有扩展时，引擎的行为与加入这个接口之前完全相同。
+ */
+export interface ViewerExtension {
+  beforeFrame(frame: ViewerFrameContext): void
 }
 
 export interface AnimationItemInfo {
@@ -357,6 +383,13 @@ export interface LoadedModelInfo {
   defaultClipIndex: number
   expressions: ExpressionChannelInfo[]
   textures: ModelTextureInfo[]
+  /**
+   * The UV layout of every submesh whose material samples texture `index` of `textures`, where the shader
+   * samples it: the mesh's stored UVs under the material slot's scale and offset as of the last frame, and
+   * not wrapped into 0..1. Four numbers per edge: u and v of both ends. Read on each call; null when no
+   * mesh samples the texture.
+   */
+  meshUvEdges: (textureIndex: number) => Float32Array | null
 }
 
 /** A texture of a loaded model, as uploaded to the GPU */
@@ -365,6 +398,9 @@ export interface ModelTextureInfo {
   width: number
   height: number
   srgb: boolean
+  /** Unity TextureWrapMode per axis: 0 repeat, 1 clamp, 2 mirror, 3 mirror once */
+  wrapU: number
+  wrapV: number
   /** `material:slot` pairs that sample it */
   usedBy: string[]
   /** RGBA pixels, bottom row first */

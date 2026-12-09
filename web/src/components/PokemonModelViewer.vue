@@ -39,6 +39,7 @@
     <!-- 右上角设置入口 -->
     <div v-if="!loadError" class="model-top-bar">
       <button
+        ref="settingsBtnRef"
         type="button"
         class="model-icon-btn"
         :class="{ active: showSettings }"
@@ -49,8 +50,49 @@
       </button>
     </div>
 
-    <!-- 设置菜单 -->
-    <div v-if="showSettings && !loadError" class="model-settings-pop">
+    <!-- 设置菜单：点菜单和设置按钮以外的地方会收起 -->
+    <div v-if="showSettings && !loadError" ref="settingsPopRef" class="model-settings-pop">
+      <!-- 渲染：原版 = 游戏的着色器原样；增强 = 自阴影 + PBR 高光（model3d/enhance） -->
+      <div class="setting-group">
+        <div class="setting-title">渲染</div>
+        <div class="setting-seg">
+          <button
+            type="button"
+            class="setting-seg-btn"
+            :class="{ active: !enhancedRender }"
+            @click="setEnhancedRender(false)"
+          >
+            原版
+          </button>
+          <button
+            type="button"
+            class="setting-seg-btn"
+            :class="{ active: enhancedRender }"
+            @click="setEnhancedRender(true)"
+          >
+            增强
+          </button>
+        </div>
+        <template v-if="enhancedRender">
+          <div class="setting-row">
+            <label>阴影</label>
+            <input
+              v-model.number="shadowStrength"
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              @input="onEnhanceChange"
+            />
+            <span class="setting-val">{{ shadowStrength.toFixed(2) }}</span>
+          </div>
+          <label class="setting-check">
+            <input v-model="pbrSpecular" type="checkbox" @change="onEnhanceChange" />
+            <span>PBR 高光</span>
+          </label>
+        </template>
+      </div>
+
       <div class="setting-group">
         <div class="setting-title">视图</div>
         <label class="setting-check">
@@ -159,6 +201,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import {
+  EnhancedRender,
   ModelViewerEngine,
   type AnimationItemInfo,
   type ExpressionChannelInfo,
@@ -179,6 +222,8 @@ const props = defineProps<{
   frontView?: boolean
   /** 右下角显示视角坐标系：点原点回默认视角，点坐标轴转到对应视角 */
   viewGizmo?: boolean
+  /** 换模型时保留相机的角度；注视点和距离按新模型重新取景 */
+  keepView?: boolean
   /** 显示模型的哪一组可选部件（如霜奶仙的糖饰）；游戏里始终是第 0 组 */
   visibilityGroup?: number
 }>()
@@ -204,14 +249,43 @@ const autoRotate = ref(false)
 const showGrid = ref(props.initialShowGrid ?? false)
 const showSkeleton = ref(false)
 const showSettings = ref(false)
+const settingsBtnRef = ref<HTMLButtonElement | null>(null)
+const settingsPopRef = ref<HTMLElement | null>(null)
 const lightCoef = ref(0.5)
 const followCamera = ref(true)
+
+/** 增强渲染的偏好存在本地，详情页和 /dev/model 共用 */
+const RENDER_PREFERENCE_KEY = 'pokedex.modelViewer.render'
+
+function readRenderPreference(): { enabled: boolean; shadowStrength: number; pbrSpecular: boolean } {
+  const defaults = { enabled: false, shadowStrength: 1, pbrSpecular: true }
+  try {
+    const saved = JSON.parse(localStorage.getItem(RENDER_PREFERENCE_KEY) ?? 'null')
+    if (!saved || typeof saved !== 'object') return defaults
+    return {
+      enabled: saved.enabled === true,
+      shadowStrength:
+        typeof saved.shadowStrength === 'number' && saved.shadowStrength >= 0 && saved.shadowStrength <= 1
+          ? saved.shadowStrength
+          : defaults.shadowStrength,
+      pbrSpecular: saved.pbrSpecular !== false,
+    }
+  } catch {
+    return defaults
+  }
+}
+
+const renderPreference = readRenderPreference()
+const enhancedRender = ref(renderPreference.enabled)
+const shadowStrength = ref(renderPreference.shadowStrength)
+const pbrSpecular = ref(renderPreference.pbrSpecular)
+let enhance: EnhancedRender | null = null
 
 /** 选中的视角；用户自己拖动模型后不再高亮 */
 const currentView = ref<ModelViewKey | null>('default')
 
 /** 自动旋转时模型一直在转，没有哪个视角算选中 */
-function markCurrentView(key: ModelViewKey) {
+function markCurrentView(key: ModelViewKey | null) {
   currentView.value = autoRotate.value ? null : key
 }
 
@@ -224,7 +298,9 @@ async function loadCurrentModel(name: string) {
   loading.value = true
   loadError.value = ''
   try {
-    const info = await engine.loadModel(name, props.modelView ?? null)
+    // a model is on show already and the page wants its angle kept for the next one
+    const keep = !!props.keepView && !!modelInfo.value
+    const info = await engine.loadModel(name, props.modelView ?? null, keep)
     if (!info) return // superseded by newer load or disposed
     modelInfo.value = info
     animations.value = info.animations
@@ -236,7 +312,8 @@ async function loadCurrentModel(name: string) {
     playing.value = true
     engine.setPlaying(true)
     engine.setSpeed(speed.value)
-    markCurrentView('default')
+    // the kept angle still highlights the standard view it is on, if any
+    markCurrentView(keep ? engine.currentViewKey() : 'default')
     emit('loaded', info)
   } catch (err) {
     loadError.value = err instanceof Error ? `模型加载失败：${err.message}` : '模型加载失败'
@@ -301,6 +378,44 @@ function onLightChange() {
   })
 }
 
+function onEnhanceChange() {
+  enhance?.configure({
+    enabled: enhancedRender.value,
+    shadowStrength: shadowStrength.value,
+    pbrSpecular: pbrSpecular.value,
+  })
+  try {
+    localStorage.setItem(
+      RENDER_PREFERENCE_KEY,
+      JSON.stringify({
+        enabled: enhancedRender.value,
+        shadowStrength: shadowStrength.value,
+        pbrSpecular: pbrSpecular.value,
+      }),
+    )
+  } catch {
+    // private mode or a full quota: the choice holds for this page only
+  }
+}
+
+function setEnhancedRender(enabled: boolean) {
+  enhancedRender.value = enabled
+  onEnhanceChange()
+}
+
+/** 按下菜单和设置按钮以外的地方就收起菜单；那一下点击照常起作用 */
+function onDocumentPointerDown(e: PointerEvent) {
+  const target = e.target as Node | null
+  if (!target || settingsPopRef.value?.contains(target) || settingsBtnRef.value?.contains(target)) return
+  showSettings.value = false
+}
+
+watch(showSettings, (open) => {
+  // 捕获阶段：画布等元素自己处理按下事件时不会拦掉这一次
+  if (open) document.addEventListener('pointerdown', onDocumentPointerDown, true)
+  else document.removeEventListener('pointerdown', onDocumentPointerDown, true)
+})
+
 function takeScreenshot() {
   if (!engine) return
   const a = document.createElement('a')
@@ -312,6 +427,12 @@ function takeScreenshot() {
 onMounted(() => {
   if (!canvasRef.value) return
   try {
+    enhance = new EnhancedRender()
+    enhance.configure({
+      enabled: enhancedRender.value,
+      shadowStrength: shadowStrength.value,
+      pbrSpecular: pbrSpecular.value,
+    })
     engine = new ModelViewerEngine(canvasRef.value, {
       backgroundColor: '#192338',
       showGrid: showGrid.value,
@@ -321,9 +442,12 @@ onMounted(() => {
         coefficient: lightCoef.value,
         followCamera: followCamera.value,
       },
+      extension: enhance,
     })
     engineRef.value = engine
   } catch (err) {
+    enhance?.dispose()
+    enhance = null
     loadError.value = err instanceof Error ? err.message : '无法初始化 WebGL2 渲染器'
     return
   }
@@ -336,9 +460,11 @@ watch(
     if (!engine || !name) return
     if (name !== prevName) loadCurrentModel(name)
     else if (view !== prevView) {
-      // only the look-at hints changed: the camera goes back to the default view
-      markCurrentView('default')
-      engine.setModelView(view ?? null)
+      // only the look-at hints changed: the camera keeps its angle or goes back to the default view
+      const keep = !!props.keepView
+      if (keep) markCurrentView(engine.currentViewKey())
+      else markCurrentView('default')
+      engine.setModelView(view ?? null, keep)
     }
   },
 )
@@ -350,6 +476,9 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocumentPointerDown, true)
+  enhance?.dispose()
+  enhance = null
   engine?.dispose()
   engine = null
   engineRef.value = null
@@ -475,11 +604,11 @@ onBeforeUnmount(() => {
   color: var(--accent-warm);
 }
 
-/* 视角坐标系在右下角、动画栏的上面。坐标系的圆面比它的方框小 2px */
+/* 视角坐标系贴在右下角。坐标系的圆面比它的方框小 2px */
 .model-view-gizmo {
   position: absolute;
-  right: 8px;
-  bottom: 58px;
+  right: 6px;
+  bottom: 6px;
   z-index: 3;
 }
 
@@ -575,6 +704,37 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--border);
 }
 
+/* 渲染方式的两段开关：与详情页“图片 / 模型”的开关同一个样子 */
+.setting-seg {
+  display: flex;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--bg2);
+  border: 1px solid var(--border);
+}
+
+.setting-seg-btn {
+  flex: 1;
+  padding: 4px 0;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s var(--ease-out);
+}
+
+.setting-seg-btn:hover {
+  color: var(--text);
+}
+
+.setting-seg-btn.active {
+  background: var(--accent);
+  color: #fff;
+}
+
 .setting-title {
   font-size: 11px;
   font-weight: 700;
@@ -629,11 +789,13 @@ onBeforeUnmount(() => {
   color: var(--accent);
 }
 
+/* 动作条是固定长度，贴在左下角；窗口很窄时缩短，给右下角的坐标系让出位置 */
 .model-bottom-bar {
   position: absolute;
   left: 10px;
-  right: 10px;
   bottom: 10px;
+  width: 240px;
+  max-width: calc(100% - 100px);
   display: flex;
   align-items: center;
   gap: 6px;

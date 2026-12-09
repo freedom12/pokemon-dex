@@ -24,6 +24,11 @@ export class PropertyBlock {
     }
   }
 
+  /** The vector last written under `name`; null when there is none */
+  getVector(name: string): THREE.Vector4 | null {
+    return this.vectors.get(name) ?? null
+  }
+
   /** Copies the values into a material's uniforms; names the shader does not declare are ignored, as in Unity */
   apply(uniforms: Uniforms): void {
     for (const [name, value] of this.floats) {
