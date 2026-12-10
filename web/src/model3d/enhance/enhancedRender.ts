@@ -138,10 +138,12 @@ const OCCLUSION_RADIUS = 0.09
 const OCCLUSION_SCREEN_RADIUS = 0.075
 /**
  * How many directions a frame looks along (passShaders.ts's `OCCLUSION_FS`). A frame on its own is noisy: it is
- * averaged with the frames before it. The first frame of a model, and the first after the occlusion was off, has
- * nothing to average with, so it looks along every direction the shader holds at once.
+ * averaged with the frames before. The first frame of a model, and the first after the occlusion was off, has
+ * nothing to average with, so it looks along every direction the shader holds at once. While the model turns,
+ * what comes into view has no average either: with 2 directions a hundredth of the model's pixels were then off
+ * the truth by more than 0.06 on Charizard, with 3 by more than 0.04 (2026-12-10).
  */
-const OCCLUSION_SLICES = 2
+const OCCLUSION_SLICES = 3
 const OCCLUSION_FIRST_SLICES = OCCLUSION_MAX_SLICES
 /**
  * The share a frame takes in the average over the frames (passShaders.ts's `TEMPORAL_FS`): 1 / 12 evens out a
@@ -166,7 +168,8 @@ export const DEFAULT_ENHANCED_RENDER_SETTINGS: Readonly<Required<EnhancedRenderS
   // the user's choice of 2026-12-09, after the white highlight read as oily
   specularStrength: 0.05,
   rimLight: 0.5,
-  occlusion: 0.6,
+  // the user's choice of 2026-12-10
+  occlusion: 0.5,
 }
 /** clip space [-1, 1] → shadow-map coordinates [0, 1] */
 const BIAS_MATRIX = /* @__PURE__ */ new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)
@@ -626,10 +629,7 @@ export class EnhancedRender implements ViewerExtension {
       // three keeps the box on the geometry, as its own culling does with the sphere
       if (!geometry.boundingBox) geometry.computeBoundingBox()
       part.mesh.updateWorldMatrix(true, false)
-      this.tmpBox
-        .copy(geometry.boundingBox!)
-        .applyMatrix4(this.tmpMatrix)
-        .applyMatrix4(part.mesh.matrixWorld)
+      this.tmpBox.copy(geometry.boundingBox!).applyMatrix4(this.tmpMatrix).applyMatrix4(part.mesh.matrixWorld)
       extent.union(this.tmpBox)
     }
     if (extent.isEmpty()) return

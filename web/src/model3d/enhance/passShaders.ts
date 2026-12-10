@@ -206,7 +206,8 @@ void main() {
     // the far side of a two-sided material is treated like a surface facing the camera
     vec3 _n = mat3(viewMatrix) * vEnhNormal;
     if (!gl_FrontFacing) _n = -_n;
-    SV_Target0 = vec4(normalize(_n) * 0.5 + 0.5, 1.0);
+    // a vertex that carries no normal gets one that faces the camera
+    SV_Target0 = vec4((dot(_n, _n) > 1.0e-12 ? normalize(_n) : vec3(0.0, 0.0, -1.0)) * 0.5 + 0.5, 1.0);
 }
 `
 
@@ -232,6 +233,15 @@ export const OCCLUSION_MAX_SLICES = 8
 export const OCCLUSION_FALLOFF = 2
 /** The taps of the spatial filter around a texel of the occlusion buffer (TEMPORAL_FS), in texels */
 const OCCLUSION_TAPS = `vec2[8](${occlusionTaps(8, 1.6)})`
+/**
+ * How far the history may lie outside the range of the frame's occlusion around a texel (TEMPORAL_FS). A frame
+ * is noisy at the edge of a shadow, where its few directions catch the occluder in one frame and miss it in the
+ * next, so its range there is as wide as the noise: held to it exactly, the history would follow the noise
+ * instead of averaging it out. 0.2 measured on Charizard on 2026-12-10 leaves 0.005 % of the model's pixels
+ * moving by more than a hundredth with the view at rest, where 0 left 1.7 %; a shadow whose occluder is gone
+ * is deeper than that by as much as it is a shadow, and is still cut.
+ */
+const OCCLUSION_SLACK = 0.2
 
 /**
  * Interleaved gradient noise (Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare",
@@ -263,8 +273,10 @@ float _enhViewDepth(float _depth) {
 vec3 _enhViewPos(vec2 _uv, float _viewDepth) {
     return vec3((_uv * 2.0 - 1.0) * uEnhCamera.xy, -1.0) * _viewDepth;
 }
+/* the normal of the pre-pass at uv, of unit length; where none was written, one that faces the camera */
 vec3 _enhNormal(vec2 _uv) {
-    return textureLod(uEnhNormal, _uv, 0.0).xyz * 2.0 - 1.0;
+    vec3 _n = textureLod(uEnhNormal, _uv, 0.0).xyz * 2.0 - 1.0;
+    return dot(_n, _n) > 1.0e-6 ? normalize(_n) : vec3(0.0, 0.0, -1.0);
 }
 float _enhDepthOf(vec4 _texel) {
     return (_texel.g + _texel.b * (1.0 / 255.0)) * uEnhCamera.w;
@@ -337,7 +349,7 @@ void main() {
     }
     float _viewDepth = _enhViewDepth(_depth);
     vec3 _p = _enhViewPos(_here, _viewDepth);
-    vec3 _n = normalize(_enhNormal(vUv));
+    vec3 _n = _enhNormal(vUv);
     float _frame = uEnhAoParams.w;
     int _slices = int(uEnhAoKernel.x);
 
@@ -381,7 +393,8 @@ void main() {
  * if it is the same surface and not one that was hidden or has moved; otherwise the frame starts afresh. The
  * history is read texel by texel and only the texels that fail are left out, so that beside a silhouette, where
  * the place is known to a texel and the depth to a slope, the rest is still used. The history is held to the
- * range of the frame's neighbourhood, so what is no longer there is not kept.
+ * range of the frame's neighbourhood, widened a little (`OCCLUSION_SLACK`), so that a shadow whose occluder is
+ * gone does not stay.
  * `uEnhTemporal` is x and y: the texel of the buffer, z: the share of the frame's value (1: no history).
  */
 export const TEMPORAL_FS = `precision highp float;
@@ -412,7 +425,7 @@ void main() {
         SV_Target0 = vec4(1.0, 0.0, 0.0, 1.0);
         return;
     }
-    vec3 _n = normalize(_enhNormal(vUv));
+    vec3 _n = _enhNormal(vUv);
     // the plane's equation as n dot (x, y, -viewDepth): a flat continuation of the surface keeps this times viewDepth
     float _plane = max(dot(_n.xy, (vUv * 2.0 - 1.0) * uEnhCamera.xy) - _n.z, 1.0e-4);
     // depths within this of each other belong to one surface: 2 %, and four texels' width of the surface
@@ -451,9 +464,10 @@ void main() {
 
     float _history = _current;
     float _blend = 1.0;
-    // a point that left the frame has no history; one on its edge reads the texels along it
-    if (uEnhTemporal.z < 1.0 && all(greaterThanEqual(_prev, vec2(-1.0))) && all(lessThanEqual(_prev, vec2(2.0)))) {
-        // the history is read texel by texel, so that one of them can be left out on its own
+    // a point that was outside the frame has no history
+    if (uEnhTemporal.z < 1.0 && all(greaterThanEqual(_prev, vec2(0.0))) && all(lessThanEqual(_prev, vec2(1.0)))) {
+        // the history is read texel by texel, so that one of them can be left out on its own; along the edge of
+        // the buffer the read stays on its last texels
         vec2 _last = 1.0 / uEnhTemporal.xy - 1.0;
         vec2 _texel = clamp(_prev / uEnhTemporal.xy - 0.5, vec2(0.0), _last);
         vec2 _base = floor(_texel);
@@ -476,7 +490,7 @@ void main() {
             }
         }
         if (_historyWeights > 1.0e-3) {
-            _history = clamp(_historySum / _historyWeights, _min, _max);
+            _history = clamp(_historySum / _historyWeights, _min - ${OCCLUSION_SLACK.toFixed(2)}, _max + ${OCCLUSION_SLACK.toFixed(2)});
             _blend = uEnhTemporal.z;
         }
     }
@@ -508,7 +522,7 @@ void main() {
         return;
     }
     float _viewDepth = _enhViewDepth(_depth);
-    vec3 _n = normalize(_enhNormal(vUv));
+    vec3 _n = _enhNormal(vUv);
     float _plane = max(dot(_n.xy, (vUv * 2.0 - 1.0) * uEnhCamera.xy) - _n.z, 1.0e-4);
     // depths within this of each other belong to one surface: 2 %, and two texels' width of the source
     float _tolerance = _viewDepth * (0.02 + 4.0 * uEnhCamera.y * uEnhFilter.y);
@@ -522,9 +536,9 @@ void main() {
         vec4 _t = textureLod(uEnhSource, _uv, 0.0);
         float _depthAt = _enhDepthOf(_t);
         if (_depthAt <= 0.0) continue;
+        // the value under the pixel itself is the texel's own and needs no test
         float _w = 1.0;
         if (_i != 0) {
-            // the value under the pixel itself is the texel's own and needs no test
             float _expected = _viewDepth * _plane / max(dot(_n.xy, (_uv * 2.0 - 1.0) * uEnhCamera.xy) - _n.z, 1.0e-4);
             _w = uEnhFilter.z * pow(max(dot(_n, _enhNormal(_uv)), 0.0), 8.0) *
                 (1.0 - smoothstep(0.0, _tolerance, abs(_depthAt - _expected)));

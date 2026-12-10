@@ -5,7 +5,7 @@
     <div class="page-header">
       <div>
         <div class="page-title">宝可梦列表</div>
-        <div class="page-count">共 {{ groups.length }} 条</div>
+        <div class="page-count">共 {{ groups.length }} 个宝可梦</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center">
         <IconSelect v-model="typeFilter" :options="typeOptions" placeholder="全部属性">
