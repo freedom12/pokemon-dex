@@ -7,6 +7,7 @@ import type {
   BuiltModel,
   LightingSettings,
   LoadedModelInfo,
+  ModelScaleMode,
   ModelTextureInfo,
   ModelViewKey,
   ModelViewParams,
@@ -53,6 +54,32 @@ interface ActiveModelRuntime {
   view: ModelViewParams | null
 }
 
+/** Where a view looks: see `ModelViewerEngine.framing` */
+interface Framing {
+  target: THREE.Vector3
+  dist: number
+  ground: THREE.Vector3
+  gridScale: number
+}
+
+/** A view change on its way: the camera turns from where it was to the view asked for */
+interface ViewGlide {
+  /** where the camera was, seen from the look-at point */
+  fromDir: THREE.Vector3
+  /** the turn from there to the view's direction */
+  turn: THREE.Quaternion
+  fromTarget: THREE.Vector3
+  toTarget: THREE.Vector3
+  fromRadius: number
+  toRadius: number
+  /** the model's turn back to the front, wrapped to the shorter way round */
+  fromYaw: number
+  elapsed: number
+  duration: number
+  /** the game's pitch limits, set aside for the glide, go back when it arrives */
+  restoreLimits: boolean
+}
+
 const DEFAULT_LIGHTING: LightingSettings = {
   azimuth: 35,
   elevation: 40,
@@ -60,12 +87,23 @@ const DEFAULT_LIGHTING: LightingSettings = {
   // the game sets 1 (`<CoChangeLayer>d__109.Start`); at 0 MT/Bump adds its top light in full to already bright texels
   antiGlare: 1,
   color: '#ffffff',
-  followCamera: true,
+  // the game's viewer keeps its light fixed in the world; following the camera is opt-in
+  followCamera: false,
 }
 
 const IDENT = new THREE.Matrix4()
+const IDENT_QUAT = new THREE.Quaternion()
 const DEFAULT_VIEW_DIRECTION = new THREE.Vector3(0.35, 0.22, 1).normalize()
 const FRAME_MARGIN = 1.08
+/**
+ * The view of the `original` scale mode, the same for every model. The models are authored in metres (a 0.6 m
+ * Charmander is 0.59 units tall), so one fixed view shows how they really compare: it is 2 m tall and reaches 0.2 m
+ * below the ground, which leaves a little ground in front of the model and fits everything up to about 1.8 m tall —
+ * four fifths of the entries. Larger ones overrun it, as that mode means them to; one larger than the camera's
+ * distance backs the camera off to its bounds, so that it is still something seen and not the inside of a body.
+ */
+const ORIGINAL_HALF_HEIGHT = 1
+const ORIGINAL_TARGET_Y = 0.8
 /** How far the top view leans towards the model's front: enough to look straight down without a degenerate up vector */
 const TOP_TILT = THREE.MathUtils.degToRad(1)
 /** Standard views, as the direction from the look-at point to the camera (+Z is the model's front, +X its left side) */
@@ -248,7 +286,10 @@ export class ModelViewerEngine {
   private readonly tmpSize = new THREE.Vector2()
   private readonly tmpRootQuat = new THREE.Quaternion()
   private readonly tmpCamQuat = new THREE.Quaternion()
+  private readonly tmpGlideQuat = new THREE.Quaternion()
+  private readonly tmpGlideDir = new THREE.Vector3()
   private readonly frameListeners = new Set<() => void>()
+  private glide: ViewGlide | null = null
 
   private readonly lightState = {
     localDir: new THREE.Vector3(0.5, 0.6, 0.6).normalize(),
@@ -261,6 +302,7 @@ export class ModelViewerEngine {
   }
 
   private lightingSettings: LightingSettings
+  private scaleMode: ModelScaleMode
   private autoRotate: boolean
   private current: ActiveModelRuntime | null = null
   private skelHelper: THREE.SkeletonHelper | null = null
@@ -281,6 +323,7 @@ export class ModelViewerEngine {
       ? new THREE.Vector3().fromArray(options.viewDirection).normalize()
       : DEFAULT_VIEW_DIRECTION
     this.autoRotate = options.autoRotate ?? false
+    this.scaleMode = options.scaleMode ?? 'fit'
     this.onError = options.onError
     this.lightingSettings = { ...DEFAULT_LIGHTING, ...options.lighting }
 
@@ -321,11 +364,14 @@ export class ModelViewerEngine {
       root: null,
       bounds: new THREE.Box3(),
       lightDir: this.lightState.worldDir,
+      ground: new THREE.Vector3(),
     }
 
     this.controls = new OrbitControls(this.camera, canvas)
     this.controls.enableDamping = true
     this.controls.dampingFactor = 0.08
+    // taking hold of the camera ends a view change on its way
+    this.controls.addEventListener('start', this.stopGlide)
 
     this.grid = new THREE.GridHelper(4, 16, 0x4d6285, 0x2c3a54)
     this.grid.visible = options.showGrid ?? false
@@ -819,6 +865,7 @@ export class ModelViewerEngine {
   }
 
   clearModel(): void {
+    this.glide = null
     if (!this.current) return
     this.scene.remove(this.current.root)
     this.current.anim.mixer.stopAllAction()
@@ -832,12 +879,12 @@ export class ModelViewerEngine {
   }
 
   /**
-   * Restores the default camera. With the master data's model scale it is the game's view: a fixed frame around
-   * the look-at point, so the model has its real size whatever its geometry is. A model without that scale
-   * (the Gigantamax forms have no master-data row) is framed by its extent over its whole default clip instead.
+   * Restores the default camera, sized the way the scale mode says (see `framing`). In the game's view, `fit`, it
+   * is a fixed frame around the look-at point, so the model has its real size whatever its geometry is. With
+   * `glide` the camera turns there from where it is (the view gizmo); a model just loaded is framed at once.
    */
-  frameModel(): void {
-    this.aim(this.viewDirection, false)
+  frameModel(glide = false): void {
+    this.aim(this.viewDirection, false, glide)
   }
 
   /**
@@ -860,85 +907,214 @@ export class ModelViewerEngine {
     return null
   }
 
-  private aim(direction: THREE.Vector3, keepAngle: boolean): void {
+  private aim(direction: THREE.Vector3, keepAngle: boolean, glide = false): void {
     const c = this.current
     const f = this.framing()
     if (!c || !f) return
-    c.root.rotation.y = 0
-    this.applyViewLimits(c.view)
-    // an angle kept from the model before can be steeper than this model's upper limit (the top view): it stays reachable
-    if (keepAngle && direction.y > Math.cos(this.controls.minPolarAngle)) this.controls.minPolarAngle = 0
-    this.controls.target.copy(f.target)
-    this.camera.position.copy(f.target).addScaledVector(direction, f.dist)
+    this.placeView(direction, f.dist, f, glide, keepAngle)
     this.camera.near = f.dist / 100
     this.camera.far = f.dist * 100
     this.camera.updateProjectionMatrix()
 
     this.grid.scale.setScalar(f.gridScale)
     this.grid.position.copy(f.ground)
-    this.controls.update()
   }
 
   /**
    * Turns the camera to a standard view, keeping its distance to the look-at point. The top view looks down
-   * from above the game's pitch limits, so it lifts the upper one until another view is chosen.
+   * from above the game's pitch limits, so it lifts the upper one until another view is chosen. With `glide` the
+   * camera turns there from where it is (the view gizmo).
    */
-  viewFrom(preset: ModelViewPreset): void {
+  viewFrom(preset: ModelViewPreset, glide = false): void {
     const c = this.current
     const f = this.framing()
     if (!c || !f) return
-    c.root.rotation.y = 0
-    this.applyViewLimits(c.view)
-    if (preset === 'top') this.controls.minPolarAngle = 0
     const distance = this.camera.position.distanceTo(this.controls.target)
-    this.controls.target.copy(f.target)
-    this.camera.position.copy(f.target).addScaledVector(VIEW_DIRECTIONS[preset], distance > 0 ? distance : f.dist)
-    this.controls.update()
+    this.placeView(VIEW_DIRECTIONS[preset], distance > 0 ? distance : f.dist, f, glide, preset === 'top')
   }
 
   /**
-   * The look-at point, the default camera's distance to it and the ground reference. Also puts the model at the
-   * height the game gives it.
+   * Shows the model from `dist` away in `direction` (from the look-at point to the camera), the model turned back
+   * to face the front. At once; or, with `glide`, turning there from where the camera is now over a few tenths of
+   * a second, the look-at point and the model's turn going along. `aboveLimit` lets the view sit above the game's
+   * upper pitch limit: the top view, or such an angle kept from the model before.
    */
-  private framing(): { target: THREE.Vector3; dist: number; ground: THREE.Vector3; gridScale: number } | null {
+  private placeView(
+    direction: THREE.Vector3,
+    dist: number,
+    f: Framing,
+    glide: boolean,
+    aboveLimit: boolean,
+  ): void {
+    const c = this.current
+    if (!c) return
+    this.glide = null
+    this.applyViewLimits(c.view)
+    const lifted = aboveLimit && direction.y > Math.cos(this.controls.minPolarAngle)
+
+    const fromTarget = this.controls.target
+    const fromDir = this.camera.position.clone().sub(fromTarget)
+    const fromRadius = fromDir.length()
+    if (fromRadius > 1e-9) fromDir.divideScalar(fromRadius)
+    // the model's turn back to the front, along the shorter way round
+    const yaw = c.root.rotation.y
+    const fromYaw = yaw - Math.round(yaw / (2 * Math.PI)) * 2 * Math.PI
+    const turn = fromRadius > 1e-9 ? fromDir.angleTo(direction) : 0
+    const moved =
+      turn > 1e-4 ||
+      Math.abs(fromYaw) > 1e-4 ||
+      Math.abs(dist - fromRadius) > 1e-6 * Math.max(dist, fromRadius) ||
+      f.target.distanceToSquared(fromTarget) > 1e-12
+
+    if (glide && fromRadius > 1e-9 && moved) {
+      // on the way the camera can be outside the game's pitch limits (coming down from the top view): they wait
+      this.controls.minPolarAngle = 0
+      this.controls.maxPolarAngle = Math.PI
+      this.glide = {
+        fromDir,
+        turn: new THREE.Quaternion().setFromUnitVectors(fromDir, direction),
+        fromTarget: fromTarget.clone(),
+        toTarget: f.target.clone(),
+        fromRadius,
+        toRadius: dist,
+        fromYaw,
+        elapsed: 0,
+        // a quarter turn takes a fifth of a second, after a short start-up; long turns are capped
+        duration: Math.min(0.18 + (Math.max(turn, Math.abs(fromYaw)) / (Math.PI / 2)) * 0.2, 0.55),
+        restoreLimits: !lifted,
+      }
+      return
+    }
+
+    if (lifted) this.controls.minPolarAngle = 0
+    c.root.rotation.y = 0
+    fromTarget.copy(f.target)
+    this.camera.position.copy(f.target).addScaledVector(direction, dist)
+    this.controls.update()
+  }
+
+  /** Moves a view change on its way along; when it arrives the camera is exactly on the view, with its limits back */
+  private advanceGlide(dt: number): void {
+    const g = this.glide
+    const c = this.current
+    if (!g || !c) {
+      this.glide = null
+      return
+    }
+    g.elapsed += dt
+    const t = Math.min(g.elapsed / g.duration, 1)
+    // easing in and out
+    const k = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+    // the camera swings round the look-at point on a great circle, so its distance only changes when it has to
+    const dir = this.tmpGlideDir
+      .copy(g.fromDir)
+      .applyQuaternion(this.tmpGlideQuat.identity().slerpQuaternions(IDENT_QUAT, g.turn, k))
+    this.controls.target.lerpVectors(g.fromTarget, g.toTarget, k)
+    this.camera.position
+      .copy(this.controls.target)
+      .addScaledVector(dir, g.fromRadius + (g.toRadius - g.fromRadius) * k)
+    c.root.rotation.y = g.fromYaw * (1 - k)
+    if (t < 1) return
+
+    this.glide = null
+    this.applyViewLimits(c.view)
+    // the top view keeps looking down from above the game's upper pitch limit until another view is chosen
+    if (!g.restoreLimits) this.controls.minPolarAngle = 0
+  }
+
+  /** Ends a view change on its way — the camera was taken hold of — and leaves the camera where it is */
+  private readonly stopGlide = (): void => {
+    const g = this.glide
+    const c = this.current
+    this.glide = null
+    if (!g || !c) return
+    // midway the camera can be outside the game's pitch limits (on its way down from the top view): from there they still reach it
+    const offset = this.camera.position.clone().sub(this.controls.target)
+    if (offset.lengthSq() < 1e-12) return
+    const polar = Math.acos(THREE.MathUtils.clamp(offset.normalize().y, -1, 1))
+    this.applyViewLimits(c.view)
+    this.controls.minPolarAngle = Math.min(this.controls.minPolarAngle, polar)
+    this.controls.maxPolarAngle = Math.max(this.controls.maxPolarAngle, polar)
+  }
+
+  /**
+   * The look-at point, the default camera's distance to it and the ground reference, by scale mode. Also puts the
+   * model at the height the mode gives it.
+   */
+  private framing(): Framing | null {
     const c = this.current
     if (!c) return null
-    const home = homeViewerFraming(c.view, c.name)
+    const home = this.scaleMode === 'fit' ? homeViewerFraming(c.view, c.name) : null
     const target = new THREE.Vector3()
     const ground = new THREE.Vector3()
+    // a perspective camera seeing as much above and below the look-at point as the view is tall
+    const viewDistance = (halfHeight: number) =>
+      halfHeight / Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2)
     let dist: number
     let gridScale: number
 
-    if (home) {
+    if (this.scaleMode === 'original') {
+      // one view for every model, the model at its own size; the ground stays at the model's origin
+      c.root.position.y = 0
+      target.set(0, ORIGINAL_TARGET_Y, 0)
+      // a model larger than the view would swallow the camera, which then sees nothing: it backs off to the model's bounds
+      const radius = c.bounds.getSize(new THREE.Vector3()).length() * 0.5
+      dist = Math.max(viewDistance(ORIGINAL_HALF_HEIGHT), radius)
+      ground.set(0, 0, 0)
+      gridScale = ORIGINAL_HALF_HEIGHT / 1.5
+    } else if (home) {
       // the game puts the model's origin on the ground too, so the model moves with the look-at point
       c.root.position.y = home.groundY
       target.set(home.target.x, home.target.y, home.target.z)
-      // a perspective camera seeing as much at the look-at point as the game's view does
-      dist = home.halfHeight / Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2)
+      dist = viewDistance(home.halfHeight)
       ground.set(home.target.x, home.groundY, home.target.z)
       gridScale = home.halfHeight / 1.5
     } else {
-      // no master-data row (the Gigantamax forms): the whole default clip, centred on its bounds
+      // the whole default clip: `auto`, and `fit` for a model without a master-data row (the Gigantamax forms)
       c.root.position.y = 0
       const box = c.bounds.isEmpty() ? c.anim.measureBounds(new THREE.Box3()) : c.bounds
       if (box.isEmpty()) {
         box.set(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1))
       }
       const size = box.getSize(new THREE.Vector3())
+      const center = box.getCenter(new THREE.Vector3())
       const radius = Math.max(size.length() * 0.5, 0.05)
-      target.copy(box.getCenter(new THREE.Vector3()))
-      dist = this.fitDistance(radius)
-      ground.set(target.x, box.min.y, target.z)
+      // the game aims at a hand-tuned height per model: the body, not the middle of a long tail or anchor
+      const centerY = c.view?.centerY
+      target.copy(center)
+      if (centerY !== undefined && Number.isFinite(centerY)) target.y = centerY / 100
+      dist = this.fitDistance(radius, Math.abs(target.y - center.y))
+      ground.set(center.x, box.min.y, center.z)
       gridScale = Math.max(radius, 0.1) / 1.5
     }
     return { target, dist, ground, gridScale }
   }
 
-  /** Distance along the view axis at which a sphere of `radius` fits the field of view. */
-  private fitDistance(radius: number): number {
+  /**
+   * Distance along the view axis at which a sphere of `radius` fits the field of view. The sphere surrounds the
+   * model's bounds while the camera aims at the look-at point, which is `offset` below or above the bounds centre.
+   */
+  private fitDistance(radius: number, offset: number): number {
     const halfVertical = THREE.MathUtils.degToRad(this.camera.fov) / 2
     const halfHorizontal = Math.atan(Math.tan(halfVertical) * this.camera.aspect)
-    return (radius / Math.sin(Math.min(halfVertical, halfHorizontal))) * FRAME_MARGIN
+    const reach = radius / Math.sin(Math.min(halfVertical, halfHorizontal))
+    if (offset < 1e-6) return reach * FRAME_MARGIN
+
+    // sideways the sphere only has to clear the narrower half-angle
+    const sideways = Math.sqrt(Math.max(0, reach * reach - offset * offset))
+
+    // up/down its widest tangent as seen from the camera is atan(offset / d) + asin(radius / |camera - centre|)
+    const widest = (d: number) =>
+      Math.atan(offset / d) + Math.asin(Math.min(1, radius / Math.hypot(d, offset)))
+    let lo = 0
+    let hi = radius / Math.sin(halfVertical) + offset * 2
+    while (widest(hi) > halfVertical) hi *= 2
+    for (let i = 0; i < 30; i++) {
+      const mid = (lo + hi) / 2
+      if (widest(mid) > halfVertical) lo = mid
+      else hi = mid
+    }
+    return Math.max(sideways, hi) * FRAME_MARGIN
   }
 
   // the game only lets the camera pitch between per-model limits (degrees from the horizon); without master data
@@ -956,6 +1132,17 @@ export class ModelViewerEngine {
   setModelView(view: ModelViewParams | null, keepOrientation = false): void {
     if (!this.current) return
     this.current.view = view
+    if (keepOrientation) this.frameKeepingOrientation()
+    else this.frameModel()
+  }
+
+  /**
+   * Sizes models the way `mode` says from now on (see `ModelScaleMode`) and frames the one on show again: from the
+   * direction the camera looks from now when `keepOrientation` is set, otherwise the default view.
+   */
+  setScaleMode(mode: ModelScaleMode, keepOrientation = false): void {
+    if (mode === this.scaleMode) return
+    this.scaleMode = mode
     if (keepOrientation) this.frameKeepingOrientation()
     else this.frameModel()
   }
@@ -997,6 +1184,19 @@ export class ModelViewerEngine {
 
   setSpeed(speed: number): void {
     if (this.current) this.current.anim.speed = speed
+  }
+
+  /**
+   * The base clip's playhead, in seconds into the clip, the clip's length and its frame count; null in the bind
+   * pose or with no model
+   */
+  getClipTime(): { time: number; duration: number; frames: number } | null {
+    return this.current ? this.current.anim.getClipTime() : null
+  }
+
+  /** Moves the base clip's playhead to `time` seconds into the clip: the viewer's progress bar */
+  setClipTime(time: number): void {
+    this.current?.anim.seek(time)
   }
 
   setExpression(layerIndex: number, clipIndex: number, stepTime: number | null): void {
@@ -1064,8 +1264,13 @@ export class ModelViewerEngine {
     if (this.extension) {
       const frame = this.frameContext
       frame.root = this.current?.root ?? null
-      if (this.current) frame.bounds.copy(this.current.bounds)
-      else frame.bounds.makeEmpty()
+      if (this.current) {
+        frame.bounds.copy(this.current.bounds)
+        frame.ground.copy(this.grid.position)
+      } else {
+        frame.bounds.makeEmpty()
+        frame.ground.set(0, 0, 0)
+      }
       this.extension.beforeFrame(frame)
     }
     this.renderer.render(this.scene, this.camera)
@@ -1084,6 +1289,7 @@ export class ModelViewerEngine {
           this.current.root.rotation.y += dt * 0.5
         }
       }
+      this.advanceGlide(dt)
       this.renderFrame()
       this.rafId = requestAnimationFrame(tick)
     }
@@ -1100,6 +1306,7 @@ export class ModelViewerEngine {
     this.resizeObserver.disconnect()
     this.frameListeners.clear()
     this.clearModel()
+    this.controls.removeEventListener('start', this.stopGlide)
     this.controls.dispose()
     this.grid.geometry.dispose()
     if (Array.isArray(this.grid.material)) {

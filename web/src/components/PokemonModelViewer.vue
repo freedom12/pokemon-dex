@@ -57,7 +57,7 @@
 
     <!-- 设置菜单：点菜单和设置按钮以外的地方会收起 -->
     <div v-if="showSettings && !loadError" ref="settingsPopRef" class="model-settings-pop">
-      <!-- 渲染：原版 = 游戏的着色器原样；增强 = 自阴影 + 同色的物理高光（model3d/enhance） -->
+      <!-- 渲染：原版 = 游戏的着色器原样；增强 = 阴影（模型自阴影 + 地面阴影）+ 同色的物理高光 + 边缘光 + 遮蔽（model3d/enhance） -->
       <div class="setting-group">
         <div class="setting-title">渲染</div>
         <div class="setting-seg">
@@ -104,7 +104,50 @@
             />
             <span class="setting-val">{{ specularStrength.toFixed(2) }}</span>
           </div>
+          <div class="setting-row">
+            <label>边缘光</label>
+            <input
+              v-model.number="rimLight"
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              @input="onEnhanceChange"
+            />
+            <span class="setting-val">{{ rimLight.toFixed(2) }}</span>
+          </div>
+          <div class="setting-row">
+            <label>遮蔽</label>
+            <input
+              v-model.number="occlusion"
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              @input="onEnhanceChange"
+            />
+            <span class="setting-val">{{ occlusion.toFixed(2) }}</span>
+          </div>
         </template>
+      </div>
+
+      <!-- 缩放：原始 = 固定机位，模型按真实大小；适合 = 原游戏查看器的取景；自动 = 按包围盒放进视口。
+           说明放在按钮的悬停提示里 -->
+      <div class="setting-group">
+        <div class="setting-title">缩放</div>
+        <div class="setting-seg">
+          <button
+            v-for="m in SCALE_MODES"
+            :key="m.value"
+            type="button"
+            class="setting-seg-btn"
+            :class="{ active: scaleMode === m.value }"
+            :title="m.hint"
+            @click="setScaleMode(m.value)"
+          >
+            {{ m.label }}
+          </button>
+        </div>
       </div>
 
       <div class="setting-group">
@@ -185,29 +228,36 @@
       </div>
     </div>
 
-    <!-- 底部动作控制条 -->
-    <div v-if="modelInfo && !loading && !loadError" class="model-bottom-bar">
-      <button
-        type="button"
-        class="model-ctrl-btn"
-        :title="playing ? '暂停动画' : '播放动画'"
-        @click="togglePlaying"
-      >
-        {{ playing ? '⏸' : '▶' }}
-      </button>
-      <select
-        v-if="animations.length"
-        :value="selectedClip"
-        class="model-anim-select"
-        aria-label="选择动作"
-        @change="onClipChange"
-      >
-        <option v-for="a in animations" :key="a.index" :value="a.index">
-          {{ a.name }} ({{ a.duration.toFixed(1) }}s{{ a.loop ? ' ↻' : '' }})
-        </option>
-        <option :value="-1">绑定姿势 (Bind Pose)</option>
-      </select>
-      <span v-else class="model-no-anim">静态模型</span>
+    <!-- 底部动作控制条：模型有动作时和右下角的坐标系一样高，控制行下面是播放进度条 -->
+    <div
+      v-if="modelInfo && !loading && !loadError"
+      class="model-bottom-bar"
+      :class="{ tall: animations.length > 0 }"
+    >
+      <div class="model-bottom-row">
+        <button
+          type="button"
+          class="model-ctrl-btn"
+          :title="playing ? '暂停动画' : '播放动画'"
+          @click="togglePlaying"
+        >
+          {{ playing ? '⏸' : '▶' }}
+        </button>
+        <select
+          v-if="animations.length"
+          :value="selectedClip"
+          class="model-anim-select"
+          aria-label="选择动作"
+          @change="onClipChange"
+        >
+          <option v-for="a in animations" :key="a.index" :value="a.index">
+            {{ a.name }} ({{ a.duration.toFixed(1) }}s{{ a.loop ? ' ↻' : '' }})
+          </option>
+          <option :value="-1">绑定姿势 (Bind Pose)</option>
+        </select>
+        <span v-else class="model-no-anim">静态模型</span>
+      </div>
+      <ModelProgressBar v-if="animations.length" :engine="engineRef" />
     </div>
   </div>
 </template>
@@ -219,11 +269,14 @@ import {
   EnhancedRender,
   ModelViewerEngine,
   type AnimationItemInfo,
+  type EnhancedRenderSettings,
   type ExpressionChannelInfo,
   type LoadedModelInfo,
+  type ModelScaleMode,
   type ModelViewKey,
 } from '../model3d'
 import type { PokemonModelView } from '../types'
+import ModelProgressBar from './ModelProgressBar.vue'
 import ModelViewGizmo from './ModelViewGizmo.vue'
 
 const props = defineProps<{
@@ -267,31 +320,35 @@ const showSettings = ref(false)
 const settingsBtnRef = ref<HTMLButtonElement | null>(null)
 const settingsPopRef = ref<HTMLElement | null>(null)
 const lightCoef = ref(0.5)
-const followCamera = ref(true)
+// 光源默认固定在世界里，和原游戏查看器一样；勾上才跟着视角转
+const followCamera = ref(false)
 
 /** 增强渲染的偏好存在本地，详情页和 /dev/model 共用 */
 const RENDER_PREFERENCE_KEY = 'pokedex.modelViewer.render'
 
-function readRenderPreference(): { enabled: boolean; shadowStrength: number; specularStrength: number } {
+function readRenderPreference(): EnhancedRenderSettings {
   const defaults = DEFAULT_ENHANCED_RENDER_SETTINGS
   try {
     const saved = JSON.parse(localStorage.getItem(RENDER_PREFERENCE_KEY) ?? 'null')
     if (!saved || typeof saved !== 'object') return defaults
+    // a strength is stored as a number from 0 to 1; anything else is the default
+    const strength = (key: 'shadowStrength' | 'rimLight' | 'occlusion') => {
+      const value = saved[key]
+      return typeof value === 'number' && value >= 0 && value <= 1 ? value : defaults[key]
+    }
+    const specular = saved.specularStrength
     return {
       enabled: saved.enabled === true,
-      shadowStrength:
-        typeof saved.shadowStrength === 'number' && saved.shadowStrength >= 0 && saved.shadowStrength <= 1
-          ? saved.shadowStrength
-          : defaults.shadowStrength,
+      shadowStrength: strength('shadowStrength'),
       // 早先存的是“PBR 高光”开关：关着的当作高光 0，开着的是现在的默认强度
       specularStrength:
-        typeof saved.specularStrength === 'number' &&
-        saved.specularStrength >= 0 &&
-        saved.specularStrength <= 1
-          ? saved.specularStrength
+        typeof specular === 'number' && specular >= 0 && specular <= 1
+          ? specular
           : saved.pbrSpecular === false
             ? 0
             : defaults.specularStrength,
+      rimLight: strength('rimLight'),
+      occlusion: strength('occlusion'),
     }
   } catch {
     return defaults
@@ -302,7 +359,19 @@ const renderPreference = readRenderPreference()
 const enhancedRender = ref(renderPreference.enabled)
 const shadowStrength = ref(renderPreference.shadowStrength)
 const specularStrength = ref(renderPreference.specularStrength)
+const rimLight = ref(renderPreference.rimLight)
+const occlusion = ref(renderPreference.occlusion)
 let enhance: EnhancedRender | null = null
+
+function enhancedRenderSettings(): EnhancedRenderSettings {
+  return {
+    enabled: enhancedRender.value,
+    shadowStrength: shadowStrength.value,
+    specularStrength: specularStrength.value,
+    rimLight: rimLight.value,
+    occlusion: occlusion.value,
+  }
+}
 
 /** 选中的视角；用户自己拖动模型后不再高亮 */
 const currentView = ref<ModelViewKey | null>('default')
@@ -379,15 +448,16 @@ function onGridChange() {
   engine?.setShowGrid(showGrid.value)
 }
 
+// 两处都是明确选一个视角：相机从现在的位置平滑转过去，而不是跳过去
 function resetCamera() {
   markCurrentView('default')
-  engine?.frameModel()
+  engine?.frameModel(true)
 }
 
 function showView(key: ModelViewKey) {
   markCurrentView(key)
-  if (key === 'default') engine?.frameModel()
-  else engine?.viewFrom(key)
+  if (key === 'default') engine?.frameModel(true)
+  else engine?.viewFrom(key, true)
 }
 
 function onSkeletonChange() {
@@ -402,20 +472,9 @@ function onLightChange() {
 }
 
 function onEnhanceChange() {
-  enhance?.configure({
-    enabled: enhancedRender.value,
-    shadowStrength: shadowStrength.value,
-    specularStrength: specularStrength.value,
-  })
+  enhance?.configure(enhancedRenderSettings())
   try {
-    localStorage.setItem(
-      RENDER_PREFERENCE_KEY,
-      JSON.stringify({
-        enabled: enhancedRender.value,
-        shadowStrength: shadowStrength.value,
-        specularStrength: specularStrength.value,
-      }),
-    )
+    localStorage.setItem(RENDER_PREFERENCE_KEY, JSON.stringify(enhancedRenderSettings()))
   } catch {
     // private mode or a full quota: the choice holds for this page only
   }
@@ -424,6 +483,42 @@ function onEnhanceChange() {
 function setEnhancedRender(enabled: boolean) {
   enhancedRender.value = enabled
   onEnhanceChange()
+}
+
+/** 缩放模式的偏好也存在本地，同样两处共用；缺省是原游戏查看器的取景 */
+const SCALE_MODE_KEY = 'pokedex.modelViewer.scale'
+
+const SCALE_MODES: { value: ModelScaleMode; label: string; hint: string }[] = [
+  { value: 'original', label: '原始', hint: '固定机位，按真实体型显示，大的会超出视口' },
+  { value: 'fit', label: '适合', hint: '原游戏查看器的取景：按主数据的缩放放进固定机位' },
+  { value: 'auto', label: '自动', hint: '按默认动作全程的包围盒，放大到刚好放进视口' },
+]
+
+function readScaleMode(): ModelScaleMode {
+  try {
+    const saved = localStorage.getItem(SCALE_MODE_KEY)
+    return SCALE_MODES.find((m) => m.value === saved)?.value ?? 'fit'
+  } catch {
+    // 读不了本地存储：用缺省
+    return 'fit'
+  }
+}
+
+const scaleMode = ref<ModelScaleMode>(readScaleMode())
+
+function setScaleMode(mode: ModelScaleMode) {
+  if (mode === scaleMode.value) return
+  scaleMode.value = mode
+  try {
+    localStorage.setItem(SCALE_MODE_KEY, mode)
+  } catch {
+    // private mode or a full quota: the choice holds for this page only
+  }
+  if (!engine) return
+  // 换一种缩放就是重新取景：保留角度或回到默认视角，和换模型时一样
+  const keep = !!props.keepView && !!modelInfo.value
+  markCurrentView(keep ? engine.currentViewKey() : 'default')
+  engine.setScaleMode(mode, keep)
 }
 
 /** 按下菜单和设置按钮以外的地方就收起菜单；那一下点击照常起作用 */
@@ -451,11 +546,7 @@ onMounted(() => {
   if (!canvasRef.value) return
   try {
     enhance = new EnhancedRender()
-    enhance.configure({
-      enabled: enhancedRender.value,
-      shadowStrength: shadowStrength.value,
-      specularStrength: specularStrength.value,
-    })
+    enhance.configure(enhancedRenderSettings())
     engine = new ModelViewerEngine(canvasRef.value, {
       backgroundColor: '#192338',
       showGrid: showGrid.value,
@@ -466,6 +557,7 @@ onMounted(() => {
         followCamera: followCamera.value,
       },
       extension: enhance,
+      scaleMode: scaleMode.value,
     })
     engineRef.value = engine
   } catch (err) {
@@ -833,14 +925,27 @@ defineExpose({ onFrame })
   width: 240px;
   max-width: calc(100% - 100px);
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
   padding: 6px 8px;
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(20, 27, 45, 0.72);
   backdrop-filter: blur(8px);
   z-index: 3;
+}
+
+/* 带进度条时和右下角的坐标系一样高，底边也对齐 */
+.model-bottom-bar.tall {
+  bottom: 6px;
+  height: 72px;
+}
+
+.model-bottom-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .model-ctrl-btn {

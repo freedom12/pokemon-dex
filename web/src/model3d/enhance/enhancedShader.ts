@@ -15,9 +15,18 @@
 //      `saturate(1 - coef * N.L)`, or plain `saturate(N.L)` (MT/Standard2nd)
 //   3. the fragment stage's sample of the emission mask
 //   4. the sRGB encoding in front of the fragment stage's output (the line shaderPatcher.encodeSrgbOutput adds)
+//
+// The soft shadow filter is passShaders.ts's `SOFT_SHADOW`, included in front of the fragment stage's main; the
+// other programs of the enhanced render that are not a patched Unity stage (the ground that takes the model's
+// shadow, ambient occlusion) are there too.
+
+import { SOFT_SHADOW } from './passShaders'
 
 export interface EnhancedShaders {
-  /** the surface: the game's shading plus the shadow term and the physically based highlight */
+  /**
+   * the surface: the game's shading plus the shadow term, the physically based highlight, the rim and the
+   * ambient occlusion
+   */
   vs: string
   fs: string
   /** stands in for the game's ShadowCaster pass: the same vertex transform, inset along the normal, depth only */
@@ -27,8 +36,12 @@ export interface EnhancedShaders {
 /** Names of the uniforms the patch adds; the ones under `shared` are the same objects in every enhanced material */
 export const ENH_UNIFORMS = {
   shadowMap: 'uEnhShadowMap',
-  /** x: the share of light a shadowed point keeps (`_LightShadowData.x`), y: depth bias, z: filter radius in shadow-map texels of UV */
+  /** x: the share of light a shadowed point keeps (`_LightShadowData.x`), y: depth bias; what the soft shadow filter reads (`SOFT_SHADOW`) */
   shadowParams: 'uEnhShadowParams',
+  /** the shadow map's depth as a number: the shadow target's colour */
+  shadowDepth: 'uEnhShadowDepth',
+  /** the penumbra of the soft shadow filter (`SOFT_SHADOW` says the fields) */
+  penumbra: 'uEnhPenumbra',
   /** world → shadow-map coordinates */
   shadowMatrix: 'uEnhShadowMatrix',
   /** world → clip, for the caster */
@@ -37,14 +50,29 @@ export const ENH_UNIFORMS = {
   normalBias: 'uEnhNormalBias',
   specular: 'uEnhSpecular',
   specularScale: 'uEnhSpecScale',
+  /** strength of the environment's reflection on the rim */
+  rim: 'uEnhRim',
+  /** the environment, which has no map: what a direction above the horizon reflects, and what one below it */
+  envSky: 'uEnhEnvSky',
+  envGround: 'uEnhEnvGround',
+  /** how much of the occlusion texture's darkening is applied */
+  occlusion: 'uEnhOcclusion',
+  /** the screen-space occlusion, at a fraction of the canvas's resolution */
+  aoMap: 'uEnhAoMap',
+  /** what a canvas pixel's place in `gl_FragCoord` is multiplied by to address the occlusion texture */
+  aoScale: 'uEnhAoScale',
 } as const
 
-/** Fragment stage of the caster: colour writes are off, so the output does not matter */
+/**
+ * Fragment stage of the casters and of the occlusion's depth pass: depth only. The shadow target's colour holds
+ * the window depth of the vertex drawn as its red channel, which the soft shadow filter (passShaders.ts) reads
+ * back to tell how far above a shaded point its casters are; where nothing is drawn it stays 1.
+ */
 export const CASTER_FS = String.raw`precision highp float;
 precision highp int;
 layout(location = 0) out mediump vec4 SV_Target0;
 void main() {
-    SV_Target0 = vec4(1.0);
+    SV_Target0 = vec4(vec3(gl_FragCoord.z), 1.0);
 }
 `
 
@@ -57,8 +85,12 @@ const SKINNED_NORMAL = /\bvec3 in_NORMAL0;/
 /** An HLSLcc left-hand side: a temporary, with or without a swizzle (`u_xlat16_5` or `u_xlat16_5.x`) */
 const VAR = String.raw`[A-Za-z_]\w*(?:\.\w+)?`
 
-/** The line that adds the highlight; the stage's own colour at that point scales it */
-const HIGHLIGHT_ADD = 'SV_Target0.rgb += _enhSpec * uEnhSpecular * uEnhSpecScale * SV_Target0.rgb; '
+/**
+ * What the enhancement adds to the stage's colour, in front of the sRGB encoding: the occlusion darkens the
+ * shaded colour, the highlight is scaled by that colour, and the rim is added on top of it
+ */
+const OUTPUT_ADD =
+  'SV_Target0.rgb *= _enhAO; SV_Target0.rgb += _enhSpec * uEnhSpecular * uEnhSpecScale * SV_Target0.rgb + _enhRim; '
 
 /**
  * Vertex stage: in front of main's last return. The surface passes on the world position the stage shades with
@@ -165,31 +197,17 @@ const hasUniform = (fs: string, glslType: 'float' | 'int' | 'vec3' | 'vec4', nam
  * u_xlat1.x = u_xlat1.x * u_xlat9 + _LightShadowData.x; u_xlat16_27 = u_xlat1.x + -1.0; u_xlat16_4.x = dot(N, L);
  * u_xlat16_4.x = clamp(u_xlat16_4.x, 0.0, 1.0); u_xlat16_27 = u_xlat16_4.x * u_xlat16_27 + 1.0; ... L = u_xlat16_27 * L`),
  * so `uEnhShadowParams.x` is `_LightShadowData.x`: the share of light a shadowed point keeps. The game samples
- * once (hard shadows); here every sample is the hardware's bilinear comparison and the 3x3 samples soften the edge.
+ * once (hard shadows); here `raw` is the soft shadow filter the ground shares (passShaders.ts's `SOFT_SHADOW`).
+ * The slope is read in front of the branch: derivatives are not defined in one.
  */
 function shadowLines(light: string): string[] {
-  const tap = (x: number, y: number) =>
-    `textureLod(${ENH_UNIFORMS.shadowMap}, vec3(_enhSC.xy + _enhO * vec2(${x}.0, ${y}.0), _enhSC.z - uEnhShadowParams.y), 0.0)`
-  const taps = [
-    [0, 0],
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-    [1, 1],
-    [1, -1],
-    [-1, 1],
-    [-1, -1],
-  ]
-    .map(([x, y]) => tap(x, y))
-    .join(' + ')
   return [
     '        vec3 _enhSC = vEnhShadow.xyz;',
+    '        vec2 _enhFall = _enhSlope(_enhSC);',
     '        float _enhRaw = 1.0;',
-    '        // outside the shadow map nothing is shadowed',
-    '        if (uEnhShadowParams.x < 1.0 && _enhSC.x >= 0.0 && _enhSC.x <= 1.0 && _enhSC.y >= 0.0 && _enhSC.y <= 1.0 && _enhSC.z <= 1.0) {',
-    '            vec2 _enhO = vec2(uEnhShadowParams.z);',
-    `            _enhRaw = (${taps}) * 0.111111;`,
+    '        // with nothing shadowed the map is not read',
+    '        if (uEnhShadowParams.x < 1.0) {',
+    '            _enhRaw = _enhSoftShadow(_enhSC, _enhFall, _enhTurn(gl_FragCoord.xy));',
     '        }',
     '        float _enhAtten = _enhRaw * (1.0 - uEnhShadowParams.x) + uEnhShadowParams.x;',
     `        ${light} = max((_enhAtten - 1.0) * _enhNdL + 1.0, 0.0) * ${light};`,
@@ -225,6 +243,23 @@ const SPECULAR_LINES = [
   '        _enhSpec = (_enhD * _enhVis * _enhF * _enhNdL * 3.14159265 * _enhAtten * _enhMask) * _LightColor0.xyz;',
 ]
 
+/**
+ * The environment's reflection on a dielectric: the rim. The assets carry no metalness, but a rim does not need
+ * it. A non-metal's reflectance is the Fresnel term alone (F0 = 0.04); metalness would only tint the reflection
+ * with the base colour. There is no environment map either, so the environment is a sky: bright above the
+ * horizon, dark below it, blended along the reflected direction. F0 is left out of the term (`(F - F0) /
+ * (1 - F0)` is `(1 - N.V)^5`), so a surface facing the camera gains nothing and only the rim does. Like the
+ * highlight it is masked where the material's emission mask turns the game's highlight off.
+ */
+const RIM_LINES = [
+  '        vec3 _enhReflected = reflect(-_enhV, _enhN);',
+  `        vec3 _enhEnv = mix(${ENH_UNIFORMS.envGround}, ${ENH_UNIFORMS.envSky}, smoothstep(-0.1, 0.4, _enhReflected.y));`,
+  '        _enhRim = (pow(1.0 - clamp(dot(_enhN, _enhV), 0.0, 1.0), 5.0) * _enhEnv * _enhMask) * uEnhRim;',
+]
+
+/** The point's occlusion among the model's parts around it, which passShaders.ts draws into the texture */
+const OCCLUSION_LINE = `        _enhAO = mix(1.0, texture(${ENH_UNIFORMS.aoMap}, gl_FragCoord.xy * ${ENH_UNIFORMS.aoScale}).r, ${ENH_UNIFORMS.occlusion});`
+
 function patchFragment(fs: string): string | null {
   const found = findToonLight(fs)
   if (!found) return null
@@ -248,6 +283,8 @@ function patchFragment(fs: string): string | null {
     '        float _enhNdL = clamp(dot(_enhN, _enhL), 0.0, 1.0);',
     ...shadowLines(found.toon.light),
     ...(specular ? SPECULAR_LINES : []),
+    ...(specular ? RIM_LINES : []),
+    OCCLUSION_LINE,
     '    }',
     '',
   ].join('\n')
@@ -255,10 +292,9 @@ function patchFragment(fs: string): string | null {
   const end = found.match.index + found.match[0].length
   const withBlock = fs.slice(0, end) + '\n' + block + fs.slice(end)
 
-  // the highlight is added in front of the sRGB encoding, i.e. to the linear colour, and scaled by that colour:
-  // what is added is the material's own colour, brighter
+  // everything is added in front of the sRGB encoding, i.e. to the linear colour
   const atEncode = withBlock.lastIndexOf(encode)
-  const withSpecular = withBlock.slice(0, atEncode) + HIGHLIGHT_ADD + withBlock.slice(atEncode)
+  const withSpecular = withBlock.slice(0, atEncode) + OUTPUT_ADD + withBlock.slice(atEncode)
 
   // the emission mask's green channel, read where the stage samples the mask (`.xy`, or Gen9's `.xyw`)
   const withMask = withSpecular.replace(
@@ -269,9 +305,18 @@ function patchFragment(fs: string): string | null {
   )
 
   const head = `uniform highp sampler2DShadow ${ENH_UNIFORMS.shadowMap};
-uniform vec4 ${ENH_UNIFORMS.shadowParams};
+uniform sampler2D ${ENH_UNIFORMS.shadowDepth};
+uniform vec3 ${ENH_UNIFORMS.shadowParams};
+uniform vec4 ${ENH_UNIFORMS.penumbra};
+${SOFT_SHADOW}
 uniform float ${ENH_UNIFORMS.specular};
 uniform float ${ENH_UNIFORMS.specularScale};
+uniform float ${ENH_UNIFORMS.rim};
+uniform vec3 ${ENH_UNIFORMS.envSky};
+uniform vec3 ${ENH_UNIFORMS.envGround};
+uniform float ${ENH_UNIFORMS.occlusion};
+uniform sampler2D ${ENH_UNIFORMS.aoMap};
+uniform vec2 ${ENH_UNIFORMS.aoScale};
 centroid in highp vec3 vEnhWorld;
 centroid in highp vec4 vEnhShadow;
 `
@@ -279,7 +324,7 @@ centroid in highp vec4 vEnhShadow;
     withMask.slice(0, main) +
     head +
     open +
-    '    float _enhEmiG = 0.0;\n    vec3 _enhSpec = vec3(0.0);\n' +
+    '    float _enhEmiG = 0.0;\n    vec3 _enhSpec = vec3(0.0);\n    vec3 _enhRim = vec3(0.0);\n    float _enhAO = 1.0;\n' +
     withMask.slice(main + open.length)
   )
 }

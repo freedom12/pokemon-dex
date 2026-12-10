@@ -344,6 +344,61 @@ export class ModelAnimationController {
     this.action = act
   }
 
+  /**
+   * The base clip's playhead, in seconds into the clip, the clip's length, and how many frames the clip counts from
+   * 0 to its end (31 for one second at 30 fps; each clip is 30 or 60 fps — `(frames − 1) / duration` over every
+   * clip checked). Null in the bind pose.
+   */
+  getClipTime(): { time: number; duration: number; frames: number } | null {
+    const action = this.action
+    if (!action) return null
+    // from the model's own clip: the action may be playing a copy with the loop's tracks left out
+    return {
+      time: this.actionLoopTime(),
+      duration: action.getClip().duration,
+      frames: this.model.animations[this.clipIndex]?.frames ?? 0,
+    }
+  }
+
+  /**
+   * Moves the base clip's playhead to `time` seconds into the clip (the viewer's progress bar). The stretch skipped
+   * over does not run its events: the loop layer takes the state the clip's own events leave at `time` — the last
+   * one up to there decides its weight, and while it is on its clock reads as though the clip had played on from
+   * the event that switched it on, so scrubbing to a time always shows the same pose. A clip with no such event up
+   * to `time` leaves the layer as it is. What Unity does with events after a rewind is not known (see the events
+   * port); this is the viewer's own rule.
+   */
+  seek(time: number): void {
+    const action = this.action
+    if (!action) return
+    const duration = action.getClip().duration
+    action.time = Math.min(Math.max(time, 0), duration)
+    // a one-shot clip that clamped at its end is paused there: it plays on from the new time
+    action.paused = false
+    this.mixer.update(0)
+    // the playhead is where it is now: the next frame must not run the events of the skipped stretch
+    this.mainStarted = true
+    this.settleLoopLayer(action.time)
+  }
+
+  /** Puts the loop layer where the base clip's events up to `time` leave it (see seek) */
+  private settleLoopLayer(time: number): void {
+    const loop = this.loop
+    if (!loop) return
+    // the latest one, whatever order the clip lists them in
+    let last: AnimationEventData | null = null
+    for (const e of this.mainEvents()) {
+      if (e.time > time || e.fn !== 'AK_PartsSkel01') continue
+      if (!last || e.time >= last.time) last = e
+    }
+    if (!last) return
+    loop.weight = last.int ?? 0
+    if (loop.weight === 1) {
+      const length = this.clips[loop.clip].duration
+      loop.time = length > 0 ? (time - last.time) % length : 0
+    }
+  }
+
   setExpression(layerIndex: number, selection: ExpressionSelection | null): void {
     const prev = this.expressions.get(layerIndex)
     if (prev && (!selection || prev.clip !== selection.clip)) {

@@ -312,6 +312,15 @@ export interface ModelViewParams {
   scale?: number
 }
 
+/**
+ * How the default camera sizes a model (`ModelViewerEngine.setScaleMode`):
+ * - `original`: one fixed view for every model, the model at its own size. The models are authored in metres (a
+ *   0.6 m Charmander is 0.59 units tall), so their relative sizes are the real ones and a large one may overrun the view
+ * - `fit`: the game's model viewer, which scales the model by its master data and never measures it
+ * - `auto`: the model's extent over its whole default clip, as large as the view holds
+ */
+export type ModelScaleMode = 'original' | 'fit' | 'auto'
+
 /** A standard view: the camera in front of the model, at its left side, or above it */
 export type ModelViewPreset = 'front' | 'side' | 'top'
 
@@ -327,6 +336,8 @@ export interface ViewerEngineOptions {
   showGrid?: boolean
   /** 默认相机相对注视点的方向（模型空间，+Z 为正面），缺省为略带俯角的 3/4 视角 */
   viewDirection?: [number, number, number]
+  /** 默认相机如何给模型取景，缺省为 fit（原游戏查看器的取景） */
+  scaleMode?: ModelScaleMode
   /** 是否自动旋转 */
   autoRotate?: boolean
   /** 初始光照参数 */
@@ -348,6 +359,8 @@ export interface ViewerFrameContext {
   bounds: THREE.Box3
   /** 指向光源的方向（世界空间），即模型着色器计算光照用的那一个 */
   lightDir: THREE.Vector3
+  /** 模型脚下的落地点（世界空间），即引擎放置网格线的位置；没有模型时为原点 */
+  ground: THREE.Vector3
 }
 
 /**
