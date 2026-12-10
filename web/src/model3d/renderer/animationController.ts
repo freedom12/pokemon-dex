@@ -183,6 +183,16 @@ export class ModelAnimationController {
   private readonly boundsMatrix = new THREE.Matrix4()
 
   private loop: LoopLayer | null = null
+  /**
+   * A clip change being eased in (`playClipBlended`): the pose the base and loop layers held when the clip changed,
+   * the same pose as the layers themselves left it after the last frame, and how far the ease has got. The mixer
+   * only writes a node whose value changed, so the eased pose is undone into `clean` before every frame and laid on
+   * anew after it: left alone, a node on a flat track keeps its eased value for the rest of the clip.
+   */
+  private blend: { from: Float64Array; clean: Float64Array; elapsed: number; duration: number } | null = null
+  private readonly blendQuat = new THREE.Quaternion()
+  /** per node: the renderers read it, so it follows the clip change at once instead of the ease */
+  private readonly switched: Uint8Array
   /** false until the base clip / the loop clip has run its first frame, whose events at time 0 still count */
   private mainStarted = false
   private loopStarted = false
@@ -209,6 +219,13 @@ export class ModelAnimationController {
     this.clips = clips
     this.mixer = new THREE.AnimationMixer(root)
     for (const node of nodes) this.nodeByUuid.set(node.uuid, node)
+    // mesh visibility, eye and mouth cells, scrolling patterns: a state, not a pose
+    this.switched = new Uint8Array(nodes.length)
+    for (const d of model.shaderDrivers) {
+      this.switched[d.node] = 1
+      if (d.overrideNode >= 0) this.switched[d.overrideNode] = 1
+    }
+    for (const d of model.visDrivers) this.switched[d.node] = 1
 
     const layer =
       model.layers.find((l) => l.index === model.loopLayerIndex) ??
@@ -313,6 +330,7 @@ export class ModelAnimationController {
   playClip(index: number): void {
     this.mixer.stopAllAction()
     this.resetPose()
+    this.blend = null
     this.clipIndex = index
     this.action = null
     this.mainStarted = false
@@ -342,6 +360,81 @@ export class ModelAnimationController {
     act.clampWhenFinished = true
     act.play()
     this.action = act
+  }
+
+  /**
+   * Plays a clip on the base layer as `playClip` does, but eases into it: for `duration` seconds the pose is blended
+   * from the one the base and loop layers held at the change to the clip's own, so that a change out of a looping
+   * idle at any phase does not jump (measured over the models with a roar clip: a plain change from mid-idle to the
+   * roar's first frame turns a bone by 22° at the median, 68° at the 90th percentile). The pose left behind is
+   * frozen; a node the new clip leaves alone eases to its rest pose. Only the pose is eased: what the renderers
+   * read from it (see `switched`) changes with the clip. The game cross-fades between states by the animator's
+   * transitions, which the bundles' layer data read here does not carry, so the duration is the caller's.
+   */
+  playClipBlended(index: number, duration: number): void {
+    const from = duration > 0 && this.action ? this.capturePose() : null
+    this.playClip(index)
+    // until the next frame the layers hold every node at its rest pose
+    this.blend = from ? { from, clean: this.capturePose(), elapsed: 0, duration } : null
+  }
+
+  /** position, rotation and scale of every node, ten numbers each in `nodes` order */
+  private capturePose(into?: Float64Array): Float64Array {
+    const out = into ?? new Float64Array(this.nodes.length * 10)
+    let o = 0
+    for (const b of this.nodes) {
+      b.position.toArray(out, o)
+      b.quaternion.toArray(out, o + 3)
+      b.scale.toArray(out, o + 7)
+      o += 10
+    }
+    return out
+  }
+
+  /** `capturePose` the other way round */
+  private restorePose(from: Float64Array): void {
+    let o = 0
+    for (const b of this.nodes) {
+      b.position.fromArray(from, o)
+      b.quaternion.fromArray(from, o + 3)
+      b.scale.fromArray(from, o + 7)
+      o += 10
+    }
+  }
+
+  /** Ends an ease where it is, on the layers' own pose */
+  private endBlend(): void {
+    if (this.blend) this.restorePose(this.blend.clean)
+    this.blend = null
+  }
+
+  /** Eases the base and loop layers' pose away from the one a blended clip change started from */
+  private applyBlend(): void {
+    const blend = this.blend
+    if (!blend) return
+    const t = Math.min(blend.elapsed / blend.duration, 1)
+    // smoothstep: no jump in speed at either end
+    const k = t * t * (3 - 2 * t)
+    const { from, clean } = blend
+    const q = this.blendQuat
+    const nodes = this.nodes
+    let o = 0
+    for (let i = 0; i < nodes.length; i++, o += 10) {
+      if (this.switched[i]) continue
+      const b = nodes[i]
+      b.position.set(
+        from[o] + (clean[o] - from[o]) * k,
+        from[o + 1] + (clean[o + 1] - from[o + 1]) * k,
+        from[o + 2] + (clean[o + 2] - from[o + 2]) * k,
+      )
+      b.quaternion.copy(q.fromArray(from, o + 3).slerp(q.fromArray(clean, o + 3), k))
+      b.scale.set(
+        from[o + 7] + (clean[o + 7] - from[o + 7]) * k,
+        from[o + 8] + (clean[o + 8] - from[o + 8]) * k,
+        from[o + 9] + (clean[o + 9] - from[o + 9]) * k,
+      )
+    }
+    if (t >= 1) this.blend = null
   }
 
   /**
@@ -375,6 +468,7 @@ export class ModelAnimationController {
     action.time = Math.min(Math.max(time, 0), duration)
     // a one-shot clip that clamped at its end is paused there: it plays on from the new time
     action.paused = false
+    this.endBlend()
     this.mixer.update(0)
     // the playhead is where it is now: the next frame must not run the events of the skipped stretch
     this.mainStarted = true
@@ -417,6 +511,7 @@ export class ModelAnimationController {
   }
 
   update(dt: number): void {
+    if (this.blend) this.restorePose(this.blend.clean)
     if (this.playing) {
       const step = dt * this.speed
       const from = this.mainStarted && this.action ? this.action.time : -1
@@ -424,9 +519,14 @@ export class ModelAnimationController {
       this.mainStarted = true
       if (this.action) this.passEvents(this.mainEvents(), this.action.getClip().duration, from, this.action.time)
       this.advanceLoop(step)
+      if (this.blend) this.blend.elapsed += step
     }
     this.applyLoopLayer()
     this.applyExpressions()
+    if (this.blend) {
+      this.capturePose(this.blend.clean)
+      this.applyBlend()
+    }
     this.updatePose()
   }
 

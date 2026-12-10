@@ -1,0 +1,138 @@
+<template>
+  <div class="lineup">
+    <canvas ref="canvasRef" class="lineup-canvas"></canvas>
+
+    <div v-if="error" class="lineup-overlay lineup-error">
+      <div class="lineup-text">{{ error }}</div>
+    </div>
+    <div v-else-if="!entries.length" class="lineup-overlay lineup-wait">
+      <div class="lineup-text">没有可显示的宝可梦</div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { LineupScene, type LineupEntry, type LineupProgress } from '../model3d'
+
+/**
+ * 大小对比的画面：宝可梦排成一排，镜头从左往右匀速检阅过去（model3d/lineup）。这里只管画布和出错时的提示，
+ * 播放、进度、名字这些都在页面上。
+ */
+const props = defineProps<{
+  entries: LineupEntry[]
+  /** 队伍排好后镜头先对准第几只 */
+  start?: number
+  playing: boolean
+  speed: number
+}>()
+
+const emit = defineEmits<{
+  /** 镜头正对着哪一只、是不是到了队尾：每次变了报一次 */
+  progress: [progress: LineupProgress]
+}>()
+
+const canvasRef = ref<HTMLCanvasElement | null>(null)
+const error = ref('')
+
+/** 画面背后的场景；开发时在页面的 setupState 里读得到 */
+const sceneRef = shallowRef<LineupScene | null>(null)
+
+onMounted(() => {
+  if (!canvasRef.value) return
+  let scene: LineupScene
+  try {
+    scene = sceneRef.value = new LineupScene(canvasRef.value)
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '无法初始化 WebGL2 渲染器'
+    return
+  }
+  scene.setPlaying(props.playing)
+  scene.setSpeed(props.speed)
+  scene.onProgress((progress) => emit('progress', progress))
+  scene.setEntries(props.entries, props.start ?? 0)
+})
+
+// 已经画上之后才拿到队伍（比如换了语言）
+watch(
+  () => props.entries,
+  (entries) => {
+    if (sceneRef.value && entries.length) sceneRef.value.setEntries(entries, props.start ?? 0)
+  },
+)
+
+watch(
+  () => props.playing,
+  (playing) => sceneRef.value?.setPlaying(playing),
+)
+
+watch(
+  () => props.speed,
+  (speed) => sceneRef.value?.setSpeed(speed),
+)
+
+onBeforeUnmount(() => {
+  sceneRef.value?.dispose()
+  sceneRef.value = null
+})
+
+function seek(index: number) {
+  sceneRef.value?.seek(index)
+}
+
+function step(direction: 1 | -1) {
+  sceneRef.value?.step(direction)
+}
+
+defineExpose({ seek, step })
+</script>
+
+<style scoped>
+.lineup {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: #dadcdc;
+  user-select: none;
+}
+
+.lineup-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.lineup-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  text-align: center;
+  z-index: 4;
+}
+
+/* 画面是浅色的：盖一层浅灰，不用详情页那块深色 */
+.lineup-wait {
+  background: rgba(218, 220, 220, 0.72);
+  backdrop-filter: blur(4px);
+  color: #4b5358;
+}
+
+.lineup-error {
+  background: rgba(218, 220, 220, 0.88);
+  color: #c0392b;
+}
+
+.lineup-text {
+  font-size: 13px;
+  max-width: 320px;
+  word-break: break-word;
+}
+</style>

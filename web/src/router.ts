@@ -24,7 +24,7 @@ export default createRouter({
     { path: '/ptcg/set/:setId(.*)', component: () => import('./views/PtcgView.vue') },
     { path: '/ptcg/card/:id(.*)', component: () => import('./views/PtcgCardDetail.vue'), props: true },
     { path: '/about', component: () => import('./views/About.vue') },
-    // 开发用页面：逐个检查 3D 模型的显示（views/DevModel.vue）
     { path: '/dev/model', component: () => import('./views/DevModel.vue') },
+    { path: '/dev/size', component: () => import('./views/DevSize.vue') },
   ],
 })

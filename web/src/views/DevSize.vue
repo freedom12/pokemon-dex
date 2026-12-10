@@ -1,0 +1,389 @@
+<template>
+  <div class="size">
+    <div class="page-header">
+      <div>
+        <div class="page-title">体型对比</div>
+      </div>
+      <div class="size-tools">
+        <input
+          v-model="query"
+          class="search-bar"
+          style="width: 320px; max-width: 100%"
+          placeholder="跳到某一只：名称 / 图鉴号"
+          aria-label="跳到某一只宝可梦"
+          @change="jump"
+        />
+      </div>
+    </div>
+
+    <div v-if="error" class="size-message size-error">{{ error }}</div>
+    <div v-else-if="!loaded" class="size-message">加载中...</div>
+    <template v-else>
+      <div class="size-stage">
+        <PokemonLineup ref="lineupRef" :entries="entries" :playing="playing" :speed="speed" @progress="onProgress" />
+        <div v-if="current" class="size-caption">
+          <span class="size-caption-dex">{{ dexLabel(current.p) }}</span>
+          <span class="size-caption-name">
+            {{ current.p.name }}<span v-if="current.female" class="size-caption-female">♀</span
+            ><span v-if="current.p.form" class="size-caption-form">{{ current.p.form }}</span>
+          </span>
+          <span class="size-caption-height">身高 {{ current.p.height }}</span>
+        </div>
+      </div>
+
+      <div class="size-controls">
+        <button type="button" class="size-btn" title="第一只" @click="seek(0)">⏮</button>
+        <button type="button" class="size-btn" title="上一只 (←)" @click="lineupRef?.step(-1)">‹</button>
+        <button
+          type="button"
+          class="size-btn size-play"
+          :title="playing ? '暂停 (空格)' : '播放 (空格)'"
+          @click="togglePlay"
+        >
+          {{ playing ? '❚❚' : '▶' }}
+        </button>
+        <button type="button" class="size-btn" title="下一只 (→)" @click="lineupRef?.step(1)">›</button>
+        <button type="button" class="size-btn" title="最后一只" @click="seek(rows.length - 1)">⏭</button>
+
+        <input
+          class="size-progress"
+          type="range"
+          min="0"
+          :max="rows.length - 1"
+          step="1"
+          :value="shownIndex"
+          aria-label="进度"
+          @input="onScrub"
+          @change="onScrubEnd"
+        />
+        <span class="size-count">{{ shownIndex + 1 }} / {{ rows.length }}</span>
+
+        <label class="size-speed" title="镜头沿着队伍移动的快慢">
+          速度
+          <select v-model.number="speed" class="size-speed-select">
+            <option v-for="s in SPEEDS" :key="s" :value="s">{{ s }}×</option>
+          </select>
+        </label>
+      </div>
+    </template>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { getPokemon } from '../data'
+import type { LineupEntry, LineupProgress } from '../model3d'
+import type { Pokemon } from '../types'
+
+/**
+ * 开发用页面：宝可梦按真实大小排成一排，镜头从左往右匀速检阅过去，每只到画面正中时吼叫一声。画面、加载和
+ * 运镜都在 PokemonLineup 和 model3d/lineup 里，这里是队伍的数据和播放控制。
+ */
+
+const PokemonLineup = defineAsyncComponent(() => import('../components/PokemonLineup.vue'))
+
+const SPEEDS = [0.5, 1, 1.5, 2, 3, 4]
+/** 图鉴号在这之后有独立雌性模型的，雌性也排进队伍 */
+const FEMALE_AFTER = 493
+
+/** 队伍里的一行：图鉴里的一只，或者它的雌性 */
+interface Row {
+  p: Pokemon
+  female: boolean
+}
+
+const loaded = ref(false)
+const error = ref('')
+const rows = shallowRef<Row[]>([])
+/** 传给画面的队伍 */
+const entries = shallowRef<LineupEntry[]>([])
+
+const query = ref('')
+const playing = ref(true)
+const speed = ref(1)
+const progress = shallowRef<LineupProgress>({ index: 0, ended: false })
+/** 拖动进度条时先只移动滑块、改名字，松手才跳过去 */
+const scrubIndex = ref<number | null>(null)
+const lineupRef = ref<InstanceType<typeof PokemonLineup> | null>(null)
+
+function dexLabel(p: Pokemon): string {
+  return `#${String(p.dexNum).padStart(4, '0')}${p.formNo ? `-${p.formNo}` : ''}`
+}
+
+const shownIndex = computed(() =>
+  Math.min(Math.max(scrubIndex.value ?? progress.value.index, 0), rows.value.length - 1),
+)
+const current = computed(() => rows.value[shownIndex.value] ?? null)
+
+function onProgress(next: LineupProgress) {
+  progress.value = next
+}
+
+function togglePlay() {
+  // 到了队尾：再按播放就从头检阅
+  if (progress.value.ended) lineupRef.value?.seek(0)
+  playing.value = !playing.value
+}
+
+// 镜头自己停在队尾时，按钮跟着回到“播放”
+watch(
+  () => progress.value.ended,
+  (ended) => {
+    if (ended) playing.value = false
+  },
+)
+
+function seek(index: number) {
+  lineupRef.value?.seek(index)
+}
+
+function onScrub(e: Event) {
+  scrubIndex.value = Number((e.target as HTMLInputElement).value)
+}
+
+function onScrubEnd(e: Event) {
+  seek(Number((e.target as HTMLInputElement).value))
+  scrubIndex.value = null
+}
+
+/** 输入的是名称 / 图鉴号，或者只是其中的一部分：跳到第一只对得上的 */
+function jump() {
+  const text = query.value.trim().toLowerCase()
+  if (!text) return
+  const hit = rows.value.findIndex(
+    (row) =>
+      row.p.name.toLowerCase().includes(text) ||
+      row.p.form.toLowerCase().includes(text) ||
+      dexLabel(row.p).slice(1) === text.replace(/^#/, ''),
+  )
+  if (hit >= 0) seek(hit)
+}
+
+function onKey(e: KeyboardEvent) {
+  const target = e.target as HTMLElement | null
+  if (target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName)) return
+  if (e.key === ' ') {
+    e.preventDefault()
+    togglePlay()
+  } else if (e.key === 'ArrowRight') {
+    e.preventDefault()
+    lineupRef.value?.step(1)
+  } else if (e.key === 'ArrowLeft') {
+    e.preventDefault()
+    lineupRef.value?.step(-1)
+  } else if (e.key === 'Home') {
+    seek(0)
+  } else if (e.key === 'End') {
+    seek(rows.value.length - 1)
+  }
+}
+
+onMounted(async () => {
+  try {
+    const list = await getPokemon()
+    // 和模型检查页同一个顺序：图鉴号、形态编号、条目 id；有独立雌性模型的排在雄性后面；极巨化的都排在最后
+    rows.value = list
+      .filter((p) => p.model)
+      .sort(
+        (a, b) =>
+          Number(a.isDMax) - Number(b.isDMax) || a.dexNum - b.dexNum || a.formNo - b.formNo || a.id.localeCompare(b.id),
+      )
+      .flatMap((p) => [
+        { p, female: false },
+        ...(p.dexNum > FEMALE_AFTER && p.modelFemale ? [{ p, female: true }] : []),
+      ])
+    // 同一形态的 k 条目共用一个模型，只差模型的可见组（霜奶仙的糖饰）：kN 对应第 N 组
+    entries.value = rows.value.map(({ p, female }) => {
+      const k = /k(\d+)$/.exec(p.id)
+      return {
+        id: female ? `${p.id}F` : p.id,
+        name: p.name,
+        height: p.height,
+        model: female ? p.modelFemale : p.model,
+        group: k ? Number(k[1]) : 0,
+        // 超极巨化的模型在数据里只有真实大小的一成左右，按图鉴身高放大；别的本来就是真实大小
+        realSize: p.isDMax ? parseFloat(p.height) : null,
+      }
+    })
+    loaded.value = true
+  } catch {
+    error.value = '数据加载失败，请刷新重试'
+  }
+  window.addEventListener('keydown', onKey)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+})
+</script>
+
+<style scoped>
+/* 高度和模型检查页一样铺满导航栏以下的视口：画面占满，下面一行控制 */
+.size {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 60px - 36px);
+}
+
+.size-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.size-stage {
+  flex: 1;
+  position: relative;
+  min-height: 0;
+}
+
+/* 画面左下角：现在对着哪一只。盖在浅色的画面上，字用深色 */
+.size-caption {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 3;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  max-width: calc(100% - 20px);
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  background: rgba(248, 249, 249, 0.82);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 1px 4px rgba(20, 27, 45, 0.12);
+  color: #1f2733;
+  font-size: 14px;
+  pointer-events: none;
+}
+
+.size-caption-dex {
+  color: #52606d;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.size-caption-name {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.size-caption-female,
+.size-caption-form {
+  margin-left: 6px;
+  color: #52606d;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.size-caption-height {
+  color: #52606d;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.size-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+}
+
+.size-btn {
+  width: 34px;
+  height: 32px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text2);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.2s var(--ease-out);
+}
+
+.size-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 播放 / 暂停比别的宽一些 */
+.size-play {
+  width: 44px;
+  font-size: 12px;
+  letter-spacing: 1px;
+}
+
+.size-progress {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.size-count {
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.size-speed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.size-speed-select {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+}
+
+.size-speed-select:focus {
+  border-color: var(--accent);
+}
+
+.size-message {
+  padding: 40px;
+  text-align: center;
+  color: var(--text2);
+  font-size: 13px;
+}
+
+.size-error {
+  color: var(--accent);
+}
+
+/* 窄屏放不下时上下堆叠，恢复自然滚动 */
+@media (max-width: 1100px) {
+  .size {
+    height: auto;
+  }
+
+  .size-stage {
+    height: 70vw;
+    max-height: 560px;
+  }
+
+  .size-controls {
+    flex-wrap: wrap;
+  }
+}
+</style>
