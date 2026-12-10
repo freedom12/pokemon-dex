@@ -13,7 +13,7 @@
       ></canvas>
     </div>
 
-    <!-- 右上角：纹理信息的开关，位置和样子同模型视口的设置按钮 -->
+    <!-- 右上角：纹理信息的开关，样式同模型视口的设置按钮 -->
     <button
       v-if="texture"
       type="button"
@@ -27,7 +27,7 @@
       i
     </button>
 
-    <!-- 左下角：纹理信息，叠在图上。名称一行，尺寸、色彩空间和重复模式一行，用到它的每个网格一行，最后是 UV 的范围 -->
+    <!-- 左下角：纹理名、尺寸和采样方式、用到的网格（各一行）、UV 范围 -->
     <div v-if="texture && showInfo" class="tex-inspector-info">
       <div class="tex-inspector-name" :title="texture.name">{{ texture.name }}</div>
       <div class="tex-inspector-line">
@@ -53,8 +53,7 @@ import type { ModelTextureInfo } from '../model3d'
 /**
  * 开发用的纹理窗口：选中的贴图按它的 wrap 模式密铺，铺到盖住用到它的全部 UV（中间一格是 UV 0..1 的那一
  * 块），上面叠着网格的 UV。UV 画在着色器采样的位置，不折回 0..1，落在哪一格就看得出采样到哪里。贴图按
- * 原来的长宽比显示，纹素是方的。图铺满整个窗口，纹理名和信息叠在左下角，右上角的按钮开关它们，外框和
- * 浮层的样式同模型视口。
+ * 原来的长宽比显示，纹素是方的。纹理信息浮在左下角，右上角的按钮开关它，样式同模型视口。
  */
 const props = defineProps<{
   texture: ModelTextureInfo | null
@@ -78,7 +77,7 @@ const UNIT_TILES: TileRect = { u0: -1, u1: 1, v0: -1, v1: 1 }
 /** 每个方向最多画这么多格，离群的 UV 不至于把密铺铺得没法看 */
 const MAX_TILES = 32
 
-/** 左下角的纹理信息是否显示：默认不显示，右上角的按钮打开 */
+/** 是否显示纹理信息，默认不显示 */
 const showInfo = ref(false)
 
 const bodyRef = ref<HTMLElement | null>(null)
@@ -149,7 +148,7 @@ function draw(): void {
   const w = canvas.width / dpr
   const h = canvas.height / dpr
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  // 密铺以外的底色，和模型视口的底色相同
+  // 底色同模型视口
   ctx.fillStyle = '#192338'
   ctx.fillRect(0, 0, w, h)
   if (!t) return
@@ -373,7 +372,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-/* 外框同模型视口：大圆角、细边框、同一个底色。图铺满整个窗口，信息浮在图上 */
+/* 外框同模型视口 */
 .tex-inspector {
   position: relative;
   display: flex;
@@ -404,8 +403,7 @@ onBeforeUnmount(() => {
   cursor: grabbing;
 }
 
-/* 右上角的信息开关：与模型视口的设置按钮同一个位置、同一个样子。它压在贴图上，贴图什么颜色都有，
-   所以底色比模型视口的浮层实一些（同设置菜单），浅色贴图上也看得清 */
+/* 同模型视口的设置按钮；压在贴图上，底色更实（同设置菜单） */
 .tex-inspector-toggle {
   position: absolute;
   top: 10px;
@@ -437,15 +435,14 @@ onBeforeUnmount(() => {
   border-color: var(--accent);
 }
 
-/* 信息显示着的时候高亮，同设置按钮打开菜单时；颜色是模型视口里那个高亮在它的底色上的样子 */
+/* 信息显示时高亮，同设置按钮打开菜单时 */
 .tex-inspector-toggle.active {
   background: rgba(38, 67, 106, 0.94);
   border-color: var(--accent);
   color: var(--accent);
 }
 
-/* 左下角的纹理信息：与模型视口的动作条同一个位置、同一个样子，底色同设置菜单一样实。放不下时省略，全文
-   在悬停提示里；网格多到比窗口还高时在框里滚动，顶上给右上角的按钮留出一行 */
+/* 同模型视口的动作条，底色更实；放不下时省略，网格太多时滚动 */
 .tex-inspector-info {
   position: absolute;
   left: 10px;
@@ -480,7 +477,7 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
 }
 
-/* 用到它的网格和槽位是标识符：等宽字体 */
+/* 标识符用等宽字体 */
 .tex-inspector-use {
   font-family: ui-monospace, Consolas, monospace;
 }

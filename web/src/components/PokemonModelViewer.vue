@@ -726,11 +726,11 @@ defineExpose({ onFrame })
   color: var(--accent-warm);
 }
 
-/* 视角坐标系贴在右下角。坐标系的圆面比它的方框小 2px */
+/* 圆面比方框小 1.5px：方框离边 8.5px，圆面离边 10px，和其它控制器一样 */
 .model-view-gizmo {
   position: absolute;
-  right: 6px;
-  bottom: 6px;
+  right: 8.5px;
+  bottom: 8.5px;
   z-index: 3;
 }
 
@@ -938,7 +938,6 @@ defineExpose({ onFrame })
 
 /* 带进度条时和右下角的坐标系一样高，底边也对齐 */
 .model-bottom-bar.tall {
-  bottom: 6px;
   height: 72px;
 }
 
@@ -992,8 +991,7 @@ defineExpose({ onFrame })
   color: var(--text2);
 }
 
-/* 四个角的控制器（左上异色、右上设置和它的菜单、左下动作条、右下坐标系）平时不显示，鼠标移入视口才淡入；
-   在视口里按下还没松开时（比如拖着模型转出了视口）也保持显示。触屏没有“移入”，始终显示 */
+/* 四个角的控制器鼠标移入视口才显示；按住拖出视口时保持显示，触屏始终显示 */
 @media (hover: hover) {
   .model-corner {
     opacity: 0;
