@@ -12,11 +12,13 @@
 //     深度，画进本模块自己的场景和相机。范围是模型在默认动作全程的包围球（随模型根节点旋转）。它的深度
 //     贴图是阴影贴图，颜色贴图存同一深度的 8 位副本：软阴影滤波（passShaders.ts 的 SOFT_SHADOW，模型的受光面
 //     和地面共用）读它得出遮挡物离被遮的点多远。
-//   - 所有增强材质共用同一批 uEnh* uniform 对象，每帧只更新一次；替身网格（投影和遮蔽用的深度）直接复用
-//     增强材质的 uniforms，所以查看器每帧的上传（mesh.onBeforeRender）同时喂给它们。
+//   - 所有增强材质共用同一批 uEnh* uniform 对象，每帧只更新一次；替身网格（投影用的深度、遮蔽用的深度和
+//     法线）直接复用增强材质的 uniforms，所以查看器每帧的上传（mesh.onBeforeRender）同时喂给它们。
 //   - 接地平面是扩展放进引擎 scene 的唯一一个对象：一块乘法混合的平面，放在模型的落地点，只在阴影落到的
 //     地方压暗背景（着色器见 passShaders.ts）。
-//   - 环境光遮蔽：先用主相机把模型画一遍深度，再算遮蔽、模糊，贴图由模型着色器的补丁乘进着色结果。
+//   - 环境光遮蔽：先用主相机把模型再画一遍深度和法线，按地平线算出这一帧的遮蔽，再和之前各帧在同一表面
+//     位置上的累积结果合起来（静止几帧后没有噪声），最后按画布分辨率滤波，贴图由模型着色器的补丁乘进
+//     着色结果。着色器见 passShaders.ts。
 //
 // 覆盖范围（2026-12-09 扫描，全目录 3129 个模型共用到 31 个着色器变体）：补丁挂进了全部 23 个带卡通光照
 // 的变体——MT/Standard1st、MT/Standard2nd、MT/StandardGen9、MT/Displacement（2 个受光变体）、
@@ -32,7 +34,16 @@ import * as THREE from 'three'
 import type { MaterialUserData } from '../renderer/materialFactory'
 import type { ViewerExtension, ViewerFrameContext } from '../types'
 import { CASTER_FS, ENH_UNIFORMS, patchEnhancedShaders } from './enhancedShader'
-import { BLUR_FS, GROUND_FS, GROUND_VS, OCCLUSION_FS, SCREEN_VS } from './passShaders'
+import {
+  FILTER_FS,
+  GROUND_FS,
+  GROUND_VS,
+  OCCLUSION_FS,
+  OCCLUSION_MAX_SLICES,
+  SCREEN_VS,
+  SURFACE_FS,
+  TEMPORAL_FS,
+} from './passShaders'
 
 export interface EnhancedRenderSettings {
   /** 增强渲染；关闭时模型按原版着色器绘制 */
@@ -61,7 +72,10 @@ const FRUSTUM_MARGIN = 1.1
 const SHADOW_DEPTH_RADII = 4
 /** How far a caster is inset along its normal, in shadow-map texels (Unity's shadow normal bias) */
 const NORMAL_BIAS_TEXELS = 1.5
-/** How much nearer than the stored depth a surface may lie before it counts as shadowed, in world texels */
+/**
+ * How much nearer than the shaded point, along the light, a caster has to lie to count as shadowing it, in world
+ * texels (Unity's shadow bias)
+ */
 const DEPTH_BIAS_TEXELS = 0.5
 /** From this render queue on a material is transparent and does not cast (Unity's AlphaTest queue) */
 const TRANSPARENT_QUEUE = 2450
@@ -83,6 +97,13 @@ const PENUMBRA_TEXELS = 48
 const MAX_PENUMBRA_TEXELS = 64
 /** The shadow camera is `SHADOW_DEPTH_RADII` radii deep, so this is `PENUMBRA_TEXELS` per radius of height */
 const PENUMBRA_PER_DEPTH = PENUMBRA_TEXELS * SHADOW_DEPTH_RADII
+/**
+ * The narrowest penumbra of the soft shadow filter, as a share of a pixel of the page (passShaders.ts's
+ * `SOFT_SHADOW`). The model's own shadow comes from casters close to the surface, whose penumbra is a fraction of
+ * a pixel at the default view. 1.5 softens the model's shadow edges about as much as the ground's are there; 3
+ * washed its thinner shadows out (side-by-side renders of 2026-12-10).
+ */
+const MIN_PENUMBRA_PIXELS = 1.5
 /** The ground reaches this many model radii out from the landing point on every side */
 const GROUND_REACH = 3
 /**
@@ -99,14 +120,44 @@ const REFERENCE_LUMINANCE = 0.2
 /** How many times the reference surface's drop in lightness the background's may be at most (`groundFactor`) */
 const MAX_LIGHTNESS_GAIN = 4
 /**
- * The neighbourhood that occludes a point, as a share of the frame's height at the model's distance. Sized from
- * the frame and not from the model, so that it does not grow with a long model.
+ * The neighbourhood that occludes a point, as a share of the model's girth (`measureGirth`): the square root of
+ * the product of the two shortest sides of the extent of its parts, in world units. Sized from the model and not
+ * from the frame, so that it keeps its scale on the model in a close-up instead of growing with the view; from
+ * the model as it was modelled, so that it does not grow with a clip; and from the two shortest sides and not
+ * the extent's diagonal, so that a long model such as Onix is not occluded over the width of its tail. 0.09 is
+ * about a tenth of a model's height on Charizard: the shadow of an arm lying on its belly reaches about a third
+ * of the way round the arm. 0.07 read as hardly there in the side-by-side views of 2026-12-10, 0.10 as a shade
+ * broader than the first version, which the user found too wide.
  */
-const OCCLUSION_SCREEN_RADIUS = 0.035
-/** An occluder farther in front of a point than this, in multiples of that radius, belongs to another surface */
-const OCCLUSION_RANGE = 1.5
-/** Resolution of the occlusion, as a share of the canvas's */
+const OCCLUSION_RADIUS = 0.09
+/**
+ * The widest the neighbourhood gets on screen, as a share of the occlusion buffer's height. In a close-up the
+ * world radius shrinks to it, so that the occlusion stays where the parts meet and is not looked for over half
+ * the screen; in the default view only a model that fills most of the height reaches it.
+ */
+const OCCLUSION_SCREEN_RADIUS = 0.075
+/**
+ * How many directions a frame looks along (passShaders.ts's `OCCLUSION_FS`). A frame on its own is noisy: it is
+ * averaged with the frames before it. The first frame of a model, and the first after the occlusion was off, has
+ * nothing to average with, so it looks along every direction the shader holds at once.
+ */
+const OCCLUSION_SLICES = 2
+const OCCLUSION_FIRST_SLICES = OCCLUSION_MAX_SLICES
+/**
+ * The share a frame takes in the average over the frames (passShaders.ts's `TEMPORAL_FS`): 1 / 12 evens out a
+ * standing view in about a quarter of a second at 60 frames a second. The lower it is, the stiller the occlusion
+ * and the longer it follows a part that moves.
+ */
+const OCCLUSION_BLEND = 1 / 12
+/**
+ * How far the surface beside a point may rise and still be taken for the point's own, in texels of the occlusion
+ * buffer: the depth buffer tells a neighbouring pixel's place to about half a texel.
+ */
+const OCCLUSION_BIAS_TEXELS = 0.5
+/** Resolution of the occlusion buffer, as a share of the canvas's */
 const OCCLUSION_SCALE = 0.5
+/** The weight of each of the four neighbours in the filter to the canvas's resolution, beside 1 for the pixel's own */
+const OCCLUSION_FILTER_WEIGHT = 0.25
 
 /** The settings without a stored preference; the viewer's menu starts from these too */
 export const DEFAULT_ENHANCED_RENDER_SETTINGS: Readonly<Required<EnhancedRenderSettings>> = {
@@ -121,6 +172,8 @@ export const DEFAULT_ENHANCED_RENDER_SETTINGS: Readonly<Required<EnhancedRenderS
 const BIAS_MATRIX = /* @__PURE__ */ new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)
 /** Keeps the enhanced programs apart from the original ones in three's program cache */
 const PROGRAM_CACHE_KEY = 'pokedex-enhanced'
+/** The model root's matrix while there is no model */
+const IDENTITY_MATRIX = /* @__PURE__ */ new THREE.Matrix4()
 
 /** The sRGB transfer function; the viewer's canvas holds sRGB-encoded values (ColorManagement is off) */
 const toLinear = (c: number): number => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
@@ -193,7 +246,7 @@ interface EnhancedPart {
   enhanced: UnityMaterial | null
   /** draws the part's depth into the shadow map; null for transparent parts and unpatched shaders */
   caster: UnityMesh | null
-  /** draws the part's depth from the main camera, for the occlusion; null where the caster is */
+  /** draws the part's depth and normal from the main camera, for the occlusion; null where the caster is */
   depth: UnityMesh | null
 }
 
@@ -218,26 +271,52 @@ export class EnhancedRender implements ViewerExtension {
   private readonly shadowCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10)
   private readonly casterScene = new THREE.Scene()
 
-  private readonly occlusionDepthTexture = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType)
-  private readonly occlusionDepthTarget = new THREE.WebGLRenderTarget(1, 1, {
-    depthTexture: this.occlusionDepthTexture,
+  private readonly surfaceDepthTexture = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType)
+  /** the model's depth and normals as the main camera sees it, at the canvas's resolution */
+  private readonly surfaceTarget = new THREE.WebGLRenderTarget(1, 1, {
+    depthTexture: this.surfaceDepthTexture,
     stencilBuffer: false,
   })
-  /** the occlusion is written into one and blurred into the other */
-  private readonly occlusionTargets = [
-    new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false, stencilBuffer: false }),
-    new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false, stencilBuffer: false }),
+  /** the occlusion of one frame, at `OCCLUSION_SCALE` of the canvas's resolution */
+  private readonly occlusionTarget = new THREE.WebGLRenderTarget(1, 1, {
+    depthBuffer: false,
+    stencilBuffer: false,
+    minFilter: THREE.NearestFilter,
+    magFilter: THREE.NearestFilter,
+  })
+  /** the occlusion averaged over the frames, read from one and written into the other */
+  private readonly historyTargets = [
+    new THREE.WebGLRenderTarget(1, 1, {
+      depthBuffer: false,
+      stencilBuffer: false,
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+    }),
+    new THREE.WebGLRenderTarget(1, 1, {
+      depthBuffer: false,
+      stencilBuffer: false,
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+    }),
   ]
+  /** the averaged occlusion filtered to the canvas's resolution: the texture the model reads */
+  private readonly occlusionMapTarget = new THREE.WebGLRenderTarget(1, 1, {
+    depthBuffer: false,
+    stencilBuffer: false,
+  })
   private readonly occlusionSize = new THREE.Vector2()
   private readonly depthScene = new THREE.Scene()
 
-  /** a triangle over the whole target, for the occlusion and its blur */
+  /** a triangle over the whole target, for the occlusion passes */
   private readonly passGeometry = new THREE.BufferGeometry()
   private readonly passScene = new THREE.Scene()
   private readonly passCamera = new THREE.Camera()
   private readonly passMesh: THREE.Mesh<THREE.BufferGeometry, THREE.RawShaderMaterial>
   private readonly occlusionMaterial: THREE.RawShaderMaterial
-  private readonly blurMaterial: THREE.RawShaderMaterial
+  private readonly temporalMaterial: THREE.RawShaderMaterial
+  private readonly filterMaterial: THREE.RawShaderMaterial
+  /** what every occlusion pass reads of the camera: the tangent of half its field of view, its near and far plane */
+  private readonly cameraParams = new THREE.Vector4()
 
   /** takes the model's shadow on the ground; the only object the extension puts into the engine's scene */
   private readonly ground: THREE.Mesh<THREE.PlaneGeometry, THREE.RawShaderMaterial>
@@ -246,7 +325,7 @@ export class EnhancedRender implements ViewerExtension {
   /** the uniforms every enhanced material and stand-in shares */
   private readonly shared: Record<string, THREE.IUniform> = {
     [ENH_UNIFORMS.shadowMap]: { value: this.depthTexture },
-    // x = 1: nothing is shadowed until the first enhanced frame
+    // x = 1: nothing is shadowed until the first enhanced frame; y and z are set on every enhanced frame
     [ENH_UNIFORMS.shadowParams]: { value: new THREE.Vector3(1, 0, 0) },
     [ENH_UNIFORMS.shadowDepth]: { value: this.shadowTarget.texture },
     [ENH_UNIFORMS.penumbra]: {
@@ -263,7 +342,7 @@ export class EnhancedRender implements ViewerExtension {
     [ENH_UNIFORMS.envSky]: { value: ENV_SKY },
     [ENH_UNIFORMS.envGround]: { value: ENV_GROUND },
     [ENH_UNIFORMS.occlusion]: { value: DEFAULT_ENHANCED_RENDER_SETTINGS.occlusion },
-    [ENH_UNIFORMS.aoMap]: { value: this.occlusionTargets[0].texture },
+    [ENH_UNIFORMS.aoMap]: { value: this.occlusionMapTarget.texture },
     // 0: the texture is not read until the canvas has its size
     [ENH_UNIFORMS.aoScale]: { value: new THREE.Vector2(0, 0) },
   }
@@ -274,6 +353,9 @@ export class EnhancedRender implements ViewerExtension {
   private readonly bufferSize = new THREE.Vector2()
   /** half the diagonal of the model's extent over its default clip, in world units */
   private modelRadius = 1
+  /** the model's girth, in world units: the square root of the product of the two shortest sides of its extent */
+  private modelGirth = 1
+  private readonly tmpBox = new THREE.Box3()
   /** the shade colour of the model's materials as a share of their lit colour, in luminance */
   private modelShade = DEFAULT_SHADE_RATIO
   private readonly background = new THREE.Color()
@@ -286,6 +368,17 @@ export class EnhancedRender implements ViewerExtension {
   private active = false
   private frame: ViewerFrameContext | null = null
   private disposed = false
+
+  /** the occlusion's average over the frames: whether the last frame left one to go on with */
+  private hasHistory = false
+  /** the history target the last frame wrote */
+  private historyIndex = 0
+  /** the count of occlusion frames, for the noise that changes from one to the next */
+  private occlusionFrame = 0
+  /** view-projection of the frame before, and the model root's matrix then: to find a surface's place in it */
+  private readonly prevViewProj = new THREE.Matrix4()
+  private readonly prevRoot = new THREE.Matrix4()
+  private readonly tmpMatrix = new THREE.Matrix4()
 
   constructor() {
     // the game samples its shadow map through a comparison sampler (sampler2DShadow); with linear filtering
@@ -301,28 +394,49 @@ export class EnhancedRender implements ViewerExtension {
       'position',
       new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3),
     )
+    // where no part is drawn the normal is one that faces nothing
+    this.depthScene.background = new THREE.Color(0.5, 0.5, 0.5)
     this.occlusionMaterial = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader: SCREEN_VS,
       fragmentShader: OCCLUSION_FS,
       uniforms: {
-        uEnhDepth: { value: this.occlusionDepthTexture },
-        uEnhProj: { value: new THREE.Matrix4() },
-        uEnhInvProj: { value: new THREE.Matrix4() },
+        uEnhDepth: { value: this.surfaceDepthTexture },
+        uEnhNormal: { value: this.surfaceTarget.texture },
+        uEnhCamera: { value: this.cameraParams },
         uEnhAoParams: { value: new THREE.Vector4() },
+        uEnhAoKernel: { value: new THREE.Vector4() },
+        uEnhDepthTexel: { value: new THREE.Vector2() },
       },
       depthTest: false,
       depthWrite: false,
     })
-    this.blurMaterial = new THREE.RawShaderMaterial({
+    this.temporalMaterial = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader: SCREEN_VS,
-      fragmentShader: BLUR_FS,
+      fragmentShader: TEMPORAL_FS,
       uniforms: {
-        uEnhSource: { value: null },
-        uEnhDepth: { value: this.occlusionDepthTexture },
-        uEnhBlurParams: { value: new THREE.Vector4() },
-        uEnhBlurRange: { value: 1 },
+        uEnhSource: { value: this.occlusionTarget.texture },
+        uEnhNormal: { value: this.surfaceTarget.texture },
+        uEnhHistory: { value: this.historyTargets[0].texture },
+        uEnhInvViewProj: { value: new THREE.Matrix4() },
+        uEnhPrevViewProj: { value: new THREE.Matrix4() },
+        uEnhCamera: { value: this.cameraParams },
+        uEnhTemporal: { value: new THREE.Vector4() },
+      },
+      depthTest: false,
+      depthWrite: false,
+    })
+    this.filterMaterial = new THREE.RawShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: SCREEN_VS,
+      fragmentShader: FILTER_FS,
+      uniforms: {
+        uEnhSource: { value: this.historyTargets[0].texture },
+        uEnhDepth: { value: this.surfaceDepthTexture },
+        uEnhNormal: { value: this.surfaceTarget.texture },
+        uEnhCamera: { value: this.cameraParams },
+        uEnhFilter: { value: new THREE.Vector4() },
       },
       depthTest: false,
       depthWrite: false,
@@ -394,16 +508,20 @@ export class EnhancedRender implements ViewerExtension {
     // a render target is set up its sampler would sit on an ordinary texture, and for a comparison sampler
     // (the shadow map) WebGL rejects every draw, e.g. on a page that starts with the shadow strength at 0
     frame.renderer.initRenderTarget(this.shadowTarget)
-    frame.renderer.initRenderTarget(this.occlusionTargets[0])
+    frame.renderer.initRenderTarget(this.occlusionMapTarget)
 
     const { shadowStrength, occlusion } = this.settings
     this.shared[ENH_UNIFORMS.lightDir].value.copy(frame.lightDir)
     this.shared[ENH_UNIFORMS.shadowParams].value.x = 1 - shadowStrength
+    // the narrowest penumbra is a share of a pixel of the page, and the canvas has `pixelRatio` of those
+    this.shared[ENH_UNIFORMS.shadowParams].value.z = MIN_PENUMBRA_PIXELS * frame.renderer.getPixelRatio()
     this.measure(frame)
     // the model's own shadow and its shadow on the ground come out of the same map
     if (shadowStrength > 0) this.drawShadowMap(frame)
     this.placeGround(frame)
     if (occlusion > 0) this.drawOcclusion(frame)
+    // the frames after a gap have nothing of this model to average with
+    else this.hasHistory = false
   }
 
   dispose(): void {
@@ -413,13 +531,20 @@ export class EnhancedRender implements ViewerExtension {
     this.groundScene?.remove(this.ground)
     this.ground.geometry.dispose()
     this.ground.material.dispose()
-    for (const target of [this.shadowTarget, this.occlusionDepthTarget, ...this.occlusionTargets]) {
+    for (const target of [
+      this.shadowTarget,
+      this.surfaceTarget,
+      this.occlusionTarget,
+      ...this.historyTargets,
+      this.occlusionMapTarget,
+    ]) {
       target.dispose()
     }
-    for (const texture of [this.depthTexture, this.occlusionDepthTexture]) texture.dispose()
+    for (const texture of [this.depthTexture, this.surfaceDepthTexture]) texture.dispose()
     this.passGeometry.dispose()
     this.occlusionMaterial.dispose()
-    this.blurMaterial.dispose()
+    this.temporalMaterial.dispose()
+    this.filterMaterial.dispose()
   }
 
   // ─── model ──────────────────────────────────────────────────────────────────
@@ -443,6 +568,7 @@ export class EnhancedRender implements ViewerExtension {
     this.root = root
     this.built = false
     this.active = false
+    this.hasHistory = false
     this.ground.visible = false
     if (!root) return
     root.traverse((object) => {
@@ -469,16 +595,47 @@ export class EnhancedRender implements ViewerExtension {
       if (!material) continue
       if ((original.userData as MaterialUserData).queue < TRANSPARENT_QUEUE) {
         // the game's ShadowCaster pass is Cull Off
-        part.caster = this.createStandIn(part.mesh, material, casterVs, THREE.DoubleSide, this.shadowCamera)
+        part.caster = this.createStandIn(part.mesh, material, casterVs, CASTER_FS, THREE.DoubleSide, this.shadowCamera)
         this.casterScene.add(part.caster)
-        // the depth is the surface's own vertex stage, seen from the camera the main draw uses
-        part.depth = this.createStandIn(part.mesh, material, surfaceVs, material.side, null)
+        // the depth and the normal are the surface's own vertex stage, seen from the camera the main draw uses
+        part.depth = this.createStandIn(part.mesh, material, surfaceVs, SURFACE_FS, material.side, null)
         this.depthScene.add(part.depth)
       }
     }
     this.modelShade = shades.length
       ? shades.reduce((sum, shade) => sum + shade, 0) / shades.length
       : DEFAULT_SHADE_RATIO
+    this.measureGirth()
+  }
+
+  /**
+   * The girth of the model's body, in world units: the square root of the product of the two shortest sides of
+   * the extent of its opaque parts in the model's own space (their geometry as it was modelled, each placed by
+   * its node). The occlusion's neighbourhood is a share of it (`OCCLUSION_RADIUS`).
+   */
+  private measureGirth(): void {
+    const root = this.root
+    this.modelGirth = 1
+    if (!root) return
+    root.updateWorldMatrix(true, false)
+    this.tmpMatrix.copy(root.matrixWorld).invert()
+    const extent = new THREE.Box3()
+    for (const part of this.parts) {
+      if (!part.caster) continue
+      const { geometry } = part.mesh
+      // three keeps the box on the geometry, as its own culling does with the sphere
+      if (!geometry.boundingBox) geometry.computeBoundingBox()
+      part.mesh.updateWorldMatrix(true, false)
+      this.tmpBox
+        .copy(geometry.boundingBox!)
+        .applyMatrix4(this.tmpMatrix)
+        .applyMatrix4(part.mesh.matrixWorld)
+      extent.union(this.tmpBox)
+    }
+    if (extent.isEmpty()) return
+    extent.getSize(this.tmpSize)
+    const sides = [this.tmpSize.x, this.tmpSize.y, this.tmpSize.z].sort((a, b) => a - b)
+    this.modelGirth = Math.sqrt(sides[0] * sides[1]) || 1
   }
 
   private createEnhanced(original: UnityMaterial): {
@@ -502,22 +659,23 @@ export class EnhancedRender implements ViewerExtension {
   }
 
   /**
-   * A mesh that stands in for the part in one of the extension's own passes and draws its depth only. It shares
-   * the enhanced material's uniforms and calls the viewer's own per-draw upload (`mesh.onBeforeRender`), with
-   * `camera` or the one it is drawn with, so it gets the same skinning, object matrix and material values as the
-   * surface.
+   * A mesh that stands in for the part in one of the extension's own passes and draws with `fragmentShader`, a
+   * stage that writes depth and at most the normal. It shares the enhanced material's uniforms and calls the
+   * viewer's own per-draw upload (`mesh.onBeforeRender`), with `camera` or the one it is drawn with, so it gets
+   * the same skinning, object matrix and material values as the surface.
    */
   private createStandIn(
     mesh: UnityMesh,
     enhanced: UnityMaterial,
     vertexShader: string,
+    fragmentShader: string,
     side: THREE.Side,
     camera: THREE.Camera | null,
   ): UnityMesh {
     const material = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader,
-      fragmentShader: CASTER_FS,
+      fragmentShader,
       uniforms: enhanced.uniforms,
       side,
     })
@@ -532,7 +690,7 @@ export class EnhancedRender implements ViewerExtension {
 
   /**
    * The sphere around the model's extent over its whole default clip, turned with the model's root: its centre
-   * and its radius in world units. Everything the extension adds is sized in that radius.
+   * and its radius in world units. The shadows are sized in that radius.
    */
   private measure(frame: ViewerFrameContext): void {
     const root = frame.root
@@ -629,59 +787,126 @@ export class EnhancedRender implements ViewerExtension {
   // ─── ambient occlusion ──────────────────────────────────────────────────────
 
   /**
-   * Draws the occlusion of the model as the main camera sees it into `uEnhAoMap`: the model's depth from that
-   * camera, the occlusion figured from it, and one blur pass along each axis.
+   * Draws the occlusion of the model as the main camera sees it into `uEnhAoMap`:
+   *   1. the model's depth and normals (`drawSurfaces`)
+   *   2. the occlusion of this frame (`drawOcclusionPass`), at `OCCLUSION_SCALE` of the canvas's resolution
+   *   3. averaged with the frames before, each at the surface position it was written for (`accumulateOcclusion`)
+   *   4. filtered to the canvas's resolution, into the map the model reads (`filterOcclusion`)
+   * A frame with nothing to average with — the first of a model, the first after the occlusion was off or the
+   * canvas changed size — looks along every direction at once instead; it is also the only frame of a page that
+   * renders on demand.
    */
   private drawOcclusion(frame: ViewerFrameContext): void {
-    const renderer = frame.renderer
-    const camera = frame.camera
+    const { renderer, camera, root } = frame
     camera.updateMatrixWorld()
+    // the root may have turned since the pose updated its matrices (auto-rotate)
+    root?.updateWorldMatrix(true, false)
 
     renderer.getDrawingBufferSize(this.bufferSize)
     const width = Math.max(1, Math.floor(this.bufferSize.x * OCCLUSION_SCALE))
     const height = Math.max(1, Math.floor(this.bufferSize.y * OCCLUSION_SCALE))
     if (width !== this.occlusionSize.x || height !== this.occlusionSize.y) {
       this.occlusionSize.set(width, height)
-      this.occlusionDepthTarget.setSize(width, height)
-      for (const target of this.occlusionTargets) target.setSize(width, height)
+      this.surfaceTarget.setSize(this.bufferSize.x, this.bufferSize.y)
+      this.occlusionTarget.setSize(width, height)
+      for (const target of this.historyTargets) target.setSize(width, height)
+      this.occlusionMapTarget.setSize(this.bufferSize.x, this.bufferSize.y)
+      this.hasHistory = false
     }
-    // a canvas pixel's place in gl_FragCoord is its place in the occlusion texture too: both cover the frame
+    // a canvas pixel's place in gl_FragCoord is its place in the occlusion map too: both cover the frame
     this.shared[ENH_UNIFORMS.aoScale].value.set(1 / this.bufferSize.x, 1 / this.bufferSize.y)
+    this.occlusionMaterial.uniforms.uEnhDepthTexel.value.set(1 / this.bufferSize.x, 1 / this.bufferSize.y)
+    const projection = camera.projectionMatrix.elements
+    this.cameraParams.set(1 / projection[0], 1 / projection[5], camera.near, camera.far)
 
-    const range =
-      2 *
-      this.sphereCenter.distanceTo(camera.position) *
-      Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) *
-      OCCLUSION_SCREEN_RADIUS
-    const occlusion = this.occlusionMaterial.uniforms
-    occlusion.uEnhProj.value.copy(camera.projectionMatrix)
-    occlusion.uEnhInvProj.value.copy(camera.projectionMatrixInverse)
-    occlusion.uEnhAoParams.value.set(range, range * OCCLUSION_RANGE, 1 / width, 1 / height)
-    const blur = this.blurMaterial.uniforms
-    blur.uEnhBlurRange.value = range * OCCLUSION_RANGE
+    const fresh = !this.hasHistory
+    const target = renderer.getRenderTarget()
+    this.drawSurfaces(renderer, camera)
+    this.drawOcclusionPass(renderer, camera, height, fresh ? OCCLUSION_FIRST_SLICES : OCCLUSION_SLICES)
+    this.accumulateOcclusion(renderer, camera, root, fresh ? 1 : OCCLUSION_BLEND)
+    this.filterOcclusion(renderer)
+    renderer.setRenderTarget(target)
 
-    // the depth of the parts as the main draw shows them
+    // what the next frame finds this one's surface positions by
+    this.prevViewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    this.prevRoot.copy(root?.matrixWorld ?? IDENTITY_MATRIX)
+    this.hasHistory = true
+    this.occlusionFrame = (this.occlusionFrame + 1) % 64
+  }
+
+  /** The depth and the normals of the parts as the main draw shows them, from the main camera */
+  private drawSurfaces(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
+    // the viewer hides parts through their group's visibility (optional parts, animation-driven renderers)
     for (const part of this.parts) {
       if (part.depth) part.depth.visible = shownIn(part.mesh)
     }
-    const target = renderer.getRenderTarget()
-    renderer.setRenderTarget(this.occlusionDepthTarget)
+    renderer.setRenderTarget(this.surfaceTarget)
     renderer.render(this.depthScene, camera)
+  }
 
+  /**
+   * The occlusion of this frame over the pre-pass, into `occlusionTarget`. The neighbourhood of a point is
+   * `OCCLUSION_RADIUS` of the model's girth wide, and no wider on screen than `OCCLUSION_SCREEN_RADIUS` of the
+   * buffer's height; its world width is what that widest comes to at the point, so that the falloff from the
+   * occluding surface follows what is looked at.
+   */
+  private drawOcclusionPass(
+    renderer: THREE.WebGLRenderer,
+    camera: THREE.PerspectiveCamera,
+    height: number,
+    slices: number,
+  ): void {
+    const { uEnhAoParams, uEnhAoKernel } = this.occlusionMaterial.uniforms
+    uEnhAoParams.value.set(
+      OCCLUSION_RADIUS * this.modelGirth,
+      OCCLUSION_SCREEN_RADIUS * height,
+      // the focal length in texels of the buffer: a world radius is this many texels per unit of view depth
+      0.5 * height * camera.projectionMatrix.elements[5],
+      this.occlusionFrame,
+    )
+    uEnhAoKernel.value.set(slices, OCCLUSION_BIAS_TEXELS, 1 / this.occlusionSize.x, 1 / this.occlusionSize.y)
     this.passMesh.material = this.occlusionMaterial
-    renderer.setRenderTarget(this.occlusionTargets[0])
+    renderer.setRenderTarget(this.occlusionTarget)
     renderer.render(this.passScene, this.passCamera)
+  }
 
-    // every pass reads what the last one wrote
-    this.passMesh.material = this.blurMaterial
-    this.blurMaterial.uniforms.uEnhSource.value = this.occlusionTargets[0].texture
-    this.blurMaterial.uniforms.uEnhBlurParams.value.set(1 / width, 0, camera.near, camera.far)
-    renderer.setRenderTarget(this.occlusionTargets[1])
+  /**
+   * Averages the frame's occlusion into `historyTargets`, taking `blend` of the frame. The history is looked up
+   * where each surface point was in the frame before: through the inverse of the model root's matrix now and
+   * through its matrix then, since the viewer turns the model rather than the camera, and through the
+   * view-projection of the frame before. With `blend` 1, or after the canvas was resized, the frame stands alone.
+   */
+  private accumulateOcclusion(
+    renderer: THREE.WebGLRenderer,
+    camera: THREE.PerspectiveCamera,
+    root: THREE.Group | null,
+    blend: number,
+  ): void {
+    const { uEnhInvViewProj, uEnhPrevViewProj, uEnhTemporal, uEnhHistory } = this.temporalMaterial.uniforms
+    uEnhInvViewProj.value.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse)
+    if (root) {
+      uEnhPrevViewProj.value
+        .copy(this.prevViewProj)
+        .multiply(this.prevRoot)
+        .multiply(this.tmpMatrix.copy(root.matrixWorld).invert())
+    } else {
+      uEnhPrevViewProj.value.copy(this.prevViewProj)
+    }
+    uEnhTemporal.value.set(1 / this.occlusionSize.x, 1 / this.occlusionSize.y, blend, 0)
+    this.historyIndex = 1 - this.historyIndex
+    uEnhHistory.value = this.historyTargets[1 - this.historyIndex].texture
+    this.passMesh.material = this.temporalMaterial
+    renderer.setRenderTarget(this.historyTargets[this.historyIndex])
     renderer.render(this.passScene, this.passCamera)
-    this.blurMaterial.uniforms.uEnhSource.value = this.occlusionTargets[1].texture
-    this.blurMaterial.uniforms.uEnhBlurParams.value.set(0, 1 / height, camera.near, camera.far)
-    renderer.setRenderTarget(this.occlusionTargets[0])
+  }
+
+  /** Brings the averaged occlusion to the canvas's resolution: the map the model's shaders read */
+  private filterOcclusion(renderer: THREE.WebGLRenderer): void {
+    const { uEnhSource, uEnhFilter } = this.filterMaterial.uniforms
+    uEnhSource.value = this.historyTargets[this.historyIndex].texture
+    uEnhFilter.value.set(1 / this.occlusionSize.x, 1 / this.occlusionSize.y, OCCLUSION_FILTER_WEIGHT, 0)
+    this.passMesh.material = this.filterMaterial
+    renderer.setRenderTarget(this.occlusionMapTarget)
     renderer.render(this.passScene, this.passCamera)
-    renderer.setRenderTarget(target)
   }
 }

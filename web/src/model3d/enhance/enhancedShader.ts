@@ -25,7 +25,7 @@ import { SOFT_SHADOW } from './passShaders'
 export interface EnhancedShaders {
   /**
    * the surface: the game's shading plus the shadow term, the physically based highlight, the rim and the
-   * ambient occlusion
+   * ambient occlusion; the same stage draws the depth and the normal of the occlusion's pre-pass
    */
   vs: string
   fs: string
@@ -36,7 +36,10 @@ export interface EnhancedShaders {
 /** Names of the uniforms the patch adds; the ones under `shared` are the same objects in every enhanced material */
 export const ENH_UNIFORMS = {
   shadowMap: 'uEnhShadowMap',
-  /** x: the share of light a shadowed point keeps (`_LightShadowData.x`), y: depth bias; what the soft shadow filter reads (`SOFT_SHADOW`) */
+  /**
+   * x: the share of light a shadowed point keeps (`_LightShadowData.x`), y: depth bias, z: the narrowest penumbra,
+   * in canvas pixels; what the soft shadow filter reads (`SOFT_SHADOW`)
+   */
   shadowParams: 'uEnhShadowParams',
   /** the shadow map's depth as a number: the shadow target's colour */
   shadowDepth: 'uEnhShadowDepth',
@@ -57,16 +60,16 @@ export const ENH_UNIFORMS = {
   envGround: 'uEnhEnvGround',
   /** how much of the occlusion texture's darkening is applied */
   occlusion: 'uEnhOcclusion',
-  /** the screen-space occlusion, at a fraction of the canvas's resolution */
+  /** the screen-space occlusion, averaged over the frames before, at the canvas's resolution */
   aoMap: 'uEnhAoMap',
   /** what a canvas pixel's place in `gl_FragCoord` is multiplied by to address the occlusion texture */
   aoScale: 'uEnhAoScale',
 } as const
 
 /**
- * Fragment stage of the casters and of the occlusion's depth pass: depth only. The shadow target's colour holds
- * the window depth of the vertex drawn as its red channel, which the soft shadow filter (passShaders.ts) reads
- * back to tell how far above a shaded point its casters are; where nothing is drawn it stays 1.
+ * Fragment stage of the casters: depth only. The shadow target's colour holds the window depth of the vertex drawn
+ * as its red channel, which the soft shadow filter (passShaders.ts) reads back to tell how far above a shaded
+ * point its casters are; where nothing is drawn it stays 1.
  */
 export const CASTER_FS = String.raw`precision highp float;
 precision highp int;
@@ -82,6 +85,15 @@ const WORLD_TO_OBJECT = /uniform\s+vec4 hlslcc_mtx4x4unity_WorldToObject\[4\];/
 // injectSkinning renames the inputs to `a_*` and declares the names the Unity code reads as plain variables
 const SKINNED_NORMAL = /\bvec3 in_NORMAL0;/
 
+/**
+ * The vertex's normal in world space: Unity's `UnityObjectToWorldNormal`, the way its shaders compile it (the
+ * rows of the inverse object matrix; right for a uniform scale)
+ */
+const WORLD_NORMAL = `vec3(
+            dot(in_NORMAL0.xyz, hlslcc_mtx4x4unity_WorldToObject[0].xyz),
+            dot(in_NORMAL0.xyz, hlslcc_mtx4x4unity_WorldToObject[1].xyz),
+            dot(in_NORMAL0.xyz, hlslcc_mtx4x4unity_WorldToObject[2].xyz))`
+
 /** An HLSLcc left-hand side: a temporary, with or without a swizzle (`u_xlat16_5` or `u_xlat16_5.x`) */
 const VAR = String.raw`[A-Za-z_]\w*(?:\.\w+)?`
 
@@ -93,15 +105,17 @@ const OUTPUT_ADD =
   'SV_Target0.rgb *= _enhAO; SV_Target0.rgb += _enhSpec * uEnhSpecular * uEnhSpecScale * SV_Target0.rgb + _enhRim; '
 
 /**
- * Vertex stage: in front of main's last return. The surface passes on the world position the stage shades with
- * and its shadow-map coordinate. With `caster` the result stands in for the game's ShadowCaster stage: the same
- * vertex, inset along its normal by `normalBias * sqrt(1 - (N.L)^2)` (Unity's `UnityClipSpaceShadowCasterPos`:
- * `wPos.xyz -= wNormal * normalBias`), so a caster pushed away from the light does not shadow the surface it
- * lies on. The game's own ShadowCaster stages work the same way, from this normal and this position.
+ * Vertex stage: in front of main's last return. The surface passes on the world position the stage shades with,
+ * its shadow-map coordinate and its normal (the occlusion's pre-pass reads the normal, passShaders.ts's
+ * `SURFACE_FS`; the surface's own fragment stage does not use it). With `caster` the result stands in for the
+ * game's ShadowCaster stage: the same vertex, inset along its normal by `normalBias * sqrt(1 - (N.L)^2)` (Unity's
+ * `UnityClipSpaceShadowCasterPos`: `wPos.xyz -= wNormal * normalBias`), so a caster pushed away from the light
+ * does not shadow the surface it lies on. The game's own ShadowCaster stages work the same way, from this normal
+ * and this position.
  */
 function patchVertex(vs: string, caster: boolean): string | null {
   if (!WORLD_POSITION.test(vs)) return null
-  if (caster && (!SKINNED_NORMAL.test(vs) || !WORLD_TO_OBJECT.test(vs))) return null
+  if (!SKINNED_NORMAL.test(vs) || !WORLD_TO_OBJECT.test(vs)) return null
   const main = vs.lastIndexOf('void main')
   if (main < 0 || vs.lastIndexOf('return;') < main) return null
 
@@ -113,22 +127,22 @@ uniform float ${ENH_UNIFORMS.normalBias};
     : `uniform mat4 ${ENH_UNIFORMS.shadowMatrix};
 centroid out highp vec3 vEnhWorld;
 centroid out highp vec4 vEnhShadow;
+out highp vec3 vEnhNormal;
 `
   const body = caster
     ? `    { // dex enhanced render, ShadowCaster: the vertex is drawn from its world position, inset along its normal
-        vec3 _enhN = normalize(vec3(
-            dot(in_NORMAL0.xyz, hlslcc_mtx4x4unity_WorldToObject[0].xyz),
-            dot(in_NORMAL0.xyz, hlslcc_mtx4x4unity_WorldToObject[1].xyz),
-            dot(in_NORMAL0.xyz, hlslcc_mtx4x4unity_WorldToObject[2].xyz)));
+        vec3 _enhN = normalize(${WORLD_NORMAL});
         vec3 _enhPos = vs_TEXCOORD3.xyz;
         float _enhNdL = dot(_enhN, ${ENH_UNIFORMS.lightDir});
         _enhPos -= _enhN * (${ENH_UNIFORMS.normalBias} * sqrt(max(0.0, 1.0 - _enhNdL * _enhNdL)));
         gl_Position = ${ENH_UNIFORMS.lightMatrix} * vec4(_enhPos, 1.0);
     }
 `
-    : `    { // dex enhanced render: the shadow-map coordinate of the world position the stage shades with
+    : `    { // dex enhanced render: the shadow-map coordinate of the world position the stage shades with, and its normal
         vEnhWorld = vs_TEXCOORD3.xyz;
         vEnhShadow = ${ENH_UNIFORMS.shadowMatrix} * vec4(vs_TEXCOORD3.xyz, 1.0);
+        vec3 _enhN = ${WORLD_NORMAL};
+        vEnhNormal = _enhN * inversesqrt(max(dot(_enhN, _enhN), 1.0e-12));
     }
 `
   const withDecl = vs.slice(0, main) + decl + vs.slice(main)
@@ -198,16 +212,17 @@ const hasUniform = (fs: string, glslType: 'float' | 'int' | 'vec3' | 'vec4', nam
  * u_xlat16_4.x = clamp(u_xlat16_4.x, 0.0, 1.0); u_xlat16_27 = u_xlat16_4.x * u_xlat16_27 + 1.0; ... L = u_xlat16_27 * L`),
  * so `uEnhShadowParams.x` is `_LightShadowData.x`: the share of light a shadowed point keeps. The game samples
  * once (hard shadows); here `raw` is the soft shadow filter the ground shares (passShaders.ts's `SOFT_SHADOW`).
- * The slope is read in front of the branch: derivatives are not defined in one.
+ * The slope and the pixel's footprint are read in front of the branch: derivatives are not defined in one.
  */
 function shadowLines(light: string): string[] {
   return [
     '        vec3 _enhSC = vEnhShadow.xyz;',
     '        vec2 _enhFall = _enhSlope(_enhSC);',
+    '        float _enhFoot = _enhFootprint(_enhSC);',
     '        float _enhRaw = 1.0;',
     '        // with nothing shadowed the map is not read',
     '        if (uEnhShadowParams.x < 1.0) {',
-    '            _enhRaw = _enhSoftShadow(_enhSC, _enhFall, _enhTurn(gl_FragCoord.xy));',
+    '            _enhRaw = _enhSoftShadow(_enhSC, _enhFall, _enhTurn(gl_FragCoord.xy), _enhFoot);',
     '        }',
     '        float _enhAtten = _enhRaw * (1.0 - uEnhShadowParams.x) + uEnhShadowParams.x;',
     `        ${light} = max((_enhAtten - 1.0) * _enhNdL + 1.0, 0.0) * ${light};`,

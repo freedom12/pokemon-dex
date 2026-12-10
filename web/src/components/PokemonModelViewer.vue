@@ -20,7 +20,7 @@
     </div>
 
     <!-- 左上角异色切换 -->
-    <div v-if="hasShiny && !loadError" class="model-top-left-bar">
+    <div v-if="hasShiny && !loadError" class="model-top-left-bar model-corner">
       <button
         type="button"
         class="model-shiny-btn"
@@ -35,14 +35,14 @@
     <!-- 视角坐标系：原点是默认视角，坐标轴是对应视角 -->
     <ModelViewGizmo
       v-if="viewGizmo && modelInfo && !loadError"
-      class="model-view-gizmo"
+      class="model-view-gizmo model-corner"
       :engine="engineRef"
       :view="currentView"
       @select="showView"
     />
 
     <!-- 右上角设置入口 -->
-    <div v-if="!loadError" class="model-top-bar">
+    <div v-if="!loadError" class="model-top-bar model-corner">
       <button
         ref="settingsBtnRef"
         type="button"
@@ -56,7 +56,7 @@
     </div>
 
     <!-- 设置菜单：点菜单和设置按钮以外的地方会收起 -->
-    <div v-if="showSettings && !loadError" ref="settingsPopRef" class="model-settings-pop">
+    <div v-if="showSettings && !loadError" ref="settingsPopRef" class="model-settings-pop model-corner">
       <!-- 渲染：原版 = 游戏的着色器原样；增强 = 阴影（模型自阴影 + 地面阴影）+ 同色的物理高光 + 边缘光 + 遮蔽（model3d/enhance） -->
       <div class="setting-group">
         <div class="setting-title">渲染</div>
@@ -231,7 +231,7 @@
     <!-- 底部动作控制条：模型有动作时和右下角的坐标系一样高，控制行下面是播放进度条 -->
     <div
       v-if="modelInfo && !loading && !loadError"
-      class="model-bottom-bar"
+      class="model-bottom-bar model-corner"
       :class="{ tall: animations.length > 0 }"
     >
       <div class="model-bottom-row">
@@ -990,5 +990,22 @@ defineExpose({ onFrame })
 .model-no-anim {
   font-size: 12px;
   color: var(--text2);
+}
+
+/* 四个角的控制器（左上异色、右上设置和它的菜单、左下动作条、右下坐标系）平时不显示，鼠标移入视口才淡入；
+   在视口里按下还没松开时（比如拖着模型转出了视口）也保持显示。触屏没有“移入”，始终显示 */
+@media (hover: hover) {
+  .model-corner {
+    opacity: 0;
+    visibility: hidden;
+    transition:
+      opacity 0.2s var(--ease-out),
+      visibility 0.2s;
+  }
+
+  .model-viewer:is(:hover, :active) .model-corner {
+    opacity: 1;
+    visibility: visible;
+  }
 }
 </style>
