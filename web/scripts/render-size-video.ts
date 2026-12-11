@@ -53,7 +53,8 @@ const bitrate = Number(args.get('bitrate') ?? 20000000)
 const crf = args.get('crf') ?? '18'
 const workRoot = args.get('work') ?? 'G:\\tmp\\pokemon-size-work'
 const outRoot = args.get('out-root') ?? 'G:\\tmp'
-const url = args.get('url') ?? 'http://127.0.0.1:5199/pokedex/dev/size?export=1'
+const url =
+  args.get('url') ?? `http://127.0.0.1:5199/pokedex/dev/size?export=1${args.has('enhanced') ? '&enhanced=1' : ''}`
 const chromePath = args.get('chrome') ?? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
 const ffmpegPath = args.get('ffmpeg') ?? 'ffmpeg'
 const ffprobePath = args.get('ffprobe') ?? 'ffprobe'

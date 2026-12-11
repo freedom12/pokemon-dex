@@ -56,6 +56,7 @@
           :playing="playing"
           :speed="speed"
           :manual="EXPORT"
+          :enhanced="enhanced"
           @progress="onProgress"
         />
       </div>
@@ -93,6 +94,17 @@
             <option v-for="s in SPEEDS" :key="s" :value="s">{{ s }}×</option>
           </select>
         </label>
+
+        <button
+          type="button"
+          class="size-btn size-enhanced"
+          :class="{ active: enhanced }"
+          :title="enhanced ? '增强渲染：开（阴影、高光、边缘光、遮蔽）' : '增强渲染：关'"
+          @click="toggleEnhanced"
+        >
+          增强
+        </button>
+        <span class="size-fps" :title="'画面的帧率'">{{ fps }} fps</span>
       </div>
     </template>
   </div>
@@ -142,6 +154,10 @@ const active = ref(0)
 const hitsRef = ref<HTMLElement | null>(null)
 const playing = ref(true)
 const speed = ref(1)
+/** 增强渲染：阴影、高光、边缘光、遮蔽。开着时顺手量一下帧率，看能否跑得动 */
+const enhanced = ref(new URLSearchParams(location.search).has('enhanced'))
+/** 画面的帧率，每半秒更新一次 */
+const fps = ref(0)
 const progress = shallowRef<LineupProgress>({ index: 0, ended: false })
 /** 拖动进度条时先只移动滑块，松手才跳过去 */
 const scrubIndex = ref<number | null>(null)
@@ -212,6 +228,28 @@ watch(active, () => {
 
 function onProgress(next: LineupProgress) {
   progress.value = next
+}
+
+function toggleEnhanced() {
+  enhanced.value = !enhanced.value
+}
+
+/**
+ * 量画面的帧率：数半秒里走了几帧。播不播放都量（画面照常刷新），只在播放时才有意义
+ */
+let frames = 0
+let since = performance.now()
+let counting = false
+function countFrame(): void {
+  if (!counting) return
+  frames++
+  const now = performance.now()
+  if (now - since >= 500) {
+    fps.value = Math.round((frames * 1000) / (now - since))
+    frames = 0
+    since = now
+  }
+  requestAnimationFrame(countFrame)
 }
 
 function togglePlay() {
@@ -309,6 +347,8 @@ onMounted(async () => {
     error.value = '数据加载失败，请刷新重试'
   }
   window.addEventListener('keydown', onKey)
+  counting = true
+  requestAnimationFrame(countFrame)
 })
 
 /** 导出视频的脚本用：等画面挂好（ready）、定步长走帧（step）、等模型构建完（building） */
@@ -356,6 +396,7 @@ function installExport(): void {
 }
 
 onBeforeUnmount(() => {
+  counting = false
   window.removeEventListener('keydown', onKey)
 })
 </script>
@@ -487,6 +528,26 @@ onBeforeUnmount(() => {
   width: 44px;
   font-size: 12px;
   letter-spacing: 1px;
+}
+
+/* 增强渲染：开着的时候按钮点成强调色 */
+.size-enhanced {
+  width: auto;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.size-enhanced.active {
+  border-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.14);
+  color: var(--accent);
+}
+
+.size-fps {
+  color: var(--text2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .size-progress {

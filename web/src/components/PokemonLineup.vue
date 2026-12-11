@@ -25,6 +25,8 @@ const props = defineProps<{
   speed: number
   /** 导出视频：不自己走 rAF，每一帧由外面调 stepFrame 推 */
   manual?: boolean
+  /** 增强渲染（阴影、高光、边缘光、遮蔽） */
+  enhanced?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -48,6 +50,7 @@ onMounted(() => {
     return
   }
   if (props.manual) scene.setManual(true)
+  if (props.enhanced) scene.setEnhanced(true)
   scene.setPlaying(props.playing)
   scene.setSpeed(props.speed)
   scene.onProgress((progress) => emit('progress', progress))
@@ -72,6 +75,11 @@ watch(
   (speed) => sceneRef.value?.setSpeed(speed),
 )
 
+watch(
+  () => props.enhanced,
+  (enhanced) => sceneRef.value?.setEnhanced(!!enhanced),
+)
+
 onBeforeUnmount(() => {
   sceneRef.value?.dispose()
   sceneRef.value = null
@@ -87,6 +95,10 @@ function seekStart() {
 
 function seekEnd() {
   sceneRef.value?.seekEnd()
+}
+
+function setEnhanced(enabled: boolean) {
+  sceneRef.value?.setEnhanced(enabled)
 }
 
 function setManual(manual: boolean) {
@@ -111,7 +123,7 @@ function step(direction: 1 | -1) {
   sceneRef.value?.step(direction)
 }
 
-defineExpose({ seek, seekStart, seekEnd, step, setManual, stepFrame, building, centreTimes })
+defineExpose({ seek, seekStart, seekEnd, step, setManual, stepFrame, building, centreTimes, setEnhanced })
 </script>
 
 <style scoped>

@@ -34,16 +34,9 @@ import * as THREE from 'three'
 import type { MaterialUserData } from '../renderer/materialFactory'
 import type { ViewerExtension, ViewerFrameContext } from '../types'
 import { CASTER_FS, ENH_UNIFORMS, patchEnhancedShaders } from './enhancedShader'
-import {
-  FILTER_FS,
-  GROUND_FS,
-  GROUND_VS,
-  OCCLUSION_FS,
-  OCCLUSION_MAX_SLICES,
-  SCREEN_VS,
-  SURFACE_FS,
-  TEMPORAL_FS,
-} from './passShaders'
+import { GROUND_REACH, GroundShadow, luminanceOf } from './groundShadow'
+import { FILTER_FS, OCCLUSION_FS, OCCLUSION_MAX_SLICES, SCREEN_VS, SURFACE_FS, TEMPORAL_FS } from './passShaders'
+import { ShadowMap } from './shadowMap'
 
 export interface EnhancedRenderSettings {
   /** 增强渲染；关闭时模型按原版着色器绘制 */
@@ -64,19 +57,8 @@ export interface EnhancedRenderSettings {
 type UnityMaterial = THREE.RawShaderMaterial
 type UnityMesh = THREE.Mesh<THREE.BufferGeometry, UnityMaterial>
 
-/** Side length of the shadow map, which covers a square around the model */
-const SHADOW_MAP_SIZE = 2048
 /** How far the shadow camera's square reaches beyond the sphere around the model */
 const FRUSTUM_MARGIN = 1.1
-/** How deep the shadow camera is along the light, in model radii (drawShadowMap) */
-const SHADOW_DEPTH_RADII = 4
-/** How far a caster is inset along its normal, in shadow-map texels (Unity's shadow normal bias) */
-const NORMAL_BIAS_TEXELS = 1.5
-/**
- * How much nearer than the shaded point, along the light, a caster has to lie to count as shadowing it, in world
- * texels (Unity's shadow bias)
- */
-const DEPTH_BIAS_TEXELS = 0.5
 /** From this render queue on a material is transparent and does not cast (Unity's AlphaTest queue) */
 const TRANSPARENT_QUEUE = 2450
 /**
@@ -91,34 +73,12 @@ const RIM_GAIN = 2
 /** The environment the rim reflects, linear. There is no environment map: a sky above the horizon, the dark below it */
 const ENV_SKY = /* @__PURE__ */ new THREE.Color(0.55, 0.66, 0.88)
 const ENV_GROUND = /* @__PURE__ */ new THREE.Color(0.05, 0.06, 0.09)
-/** A caster one model radius above the point it shadows casts a penumbra this wide, in shadow-map texels */
-const PENUMBRA_TEXELS = 48
-/** The widest penumbra, in shadow-map texels; the casters of a point are looked for within the same radius */
-const MAX_PENUMBRA_TEXELS = 64
-/** The shadow camera is `SHADOW_DEPTH_RADII` radii deep, so this is `PENUMBRA_TEXELS` per radius of height */
-const PENUMBRA_PER_DEPTH = PENUMBRA_TEXELS * SHADOW_DEPTH_RADII
-/**
- * The narrowest penumbra of the soft shadow filter, as a share of a pixel of the page (passShaders.ts's
- * `SOFT_SHADOW`). The model's own shadow comes from casters close to the surface, whose penumbra is a fraction of
- * a pixel at the default view. 1.5 softens the model's shadow edges about as much as the ground's are there; 3
- * washed its thinner shadows out (side-by-side renders of 2026-12-10).
- */
-const MIN_PENUMBRA_PIXELS = 1.5
-/** The ground reaches this many model radii out from the landing point on every side */
-const GROUND_REACH = 3
 /**
  * The shade colour of the game's materials as a share of their lit colour, in luminance, for a model whose
  * materials do not say (shadeRatioOf). Over the 1329 catalog models that have materials named after them, the
  * median of the materials' mean is 0.63 (scanned on 2026-12-09, base layer, in linear light).
  */
 const DEFAULT_SHADE_RATIO = 0.63
-/**
- * The lit surface the shadow on the ground is made to look as deep as, by its luminance: a mid-tone. See
- * `groundFactor`.
- */
-const REFERENCE_LUMINANCE = 0.2
-/** How many times the reference surface's drop in lightness the background's may be at most (`groundFactor`) */
-const MAX_LIGHTNESS_GAIN = 4
 /**
  * The neighbourhood that occludes a point, as a share of the model's girth (`measureGirth`): the square root of
  * the product of the two shortest sides of the extent of its parts, in world units. Sized from the model and not
@@ -171,18 +131,10 @@ export const DEFAULT_ENHANCED_RENDER_SETTINGS: Readonly<Required<EnhancedRenderS
   // the user's choice of 2026-12-10
   occlusion: 0.5,
 }
-/** clip space [-1, 1] → shadow-map coordinates [0, 1] */
-const BIAS_MATRIX = /* @__PURE__ */ new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)
 /** Keeps the enhanced programs apart from the original ones in three's program cache */
 const PROGRAM_CACHE_KEY = 'pokedex-enhanced'
 /** The model root's matrix while there is no model */
 const IDENTITY_MATRIX = /* @__PURE__ */ new THREE.Matrix4()
-
-/** The sRGB transfer function; the viewer's canvas holds sRGB-encoded values (ColorManagement is off) */
-const toLinear = (c: number): number => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
-const toSrgb = (c: number): number => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055)
-/** Relative luminance of linear RGB */
-const luminanceOf = (r: number, g: number, b: number): number => 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 /**
  * The game's shade colour of a material as a share of its lit colour, in luminance: `...ConstantColorSd0` over
@@ -214,34 +166,6 @@ function shadeRatioOf(uniforms: Record<string, THREE.IUniform>): number | null {
   return deepest
 }
 
-/**
- * What the ground multiplies the canvas by where the model's shadow is darkest, for the shadow to look as deep as
- * the model's own. `strength` is the shadow strength times how much the ground faces the light (the game scales
- * its shadow term by N.L, so a surface reaches the shadow in proportion to the light it faces).
- *
- * The game shades `lerp(shade, lit, L)`, so a lit surface the light falls on squarely keeps, in the shadow, the
- * share `1 - strength * (1 - shade)` of its light. The background has no shade colour, and taking the same share
- * of its light would be nearly invisible where it is dark: lightness (CIE L*) is the cube root of luminance, so
- * the same share is a smaller drop in lightness the darker a colour is. So the drop in lightness is matched
- * instead: the background loses as much lightness as a lit surface of `REFERENCE_LUMINANCE` does.
- *
- * `background` is the clear colour, as the canvas shows it (sRGB-encoded); the factor is for that same space.
- */
-function groundFactor(background: THREE.Color, strength: number, shade: number): number {
-  const linear = [toLinear(background.r), toLinear(background.g), toLinear(background.b)]
-  const shown = luminanceOf(background.r, background.g, background.b)
-  if (shown <= 1e-4) return 1
-  const kept = 1 - strength * (1 - shade)
-  const drop = 1 - Math.cbrt(kept)
-  const gain = Math.min(
-    Math.cbrt(REFERENCE_LUMINANCE / luminanceOf(linear[0], linear[1], linear[2])),
-    MAX_LIGHTNESS_GAIN,
-  )
-  const ratio = Math.max(1 - gain * drop, 0) ** 3
-  const shadowed = luminanceOf(toSrgb(linear[0] * ratio), toSrgb(linear[1] * ratio), toSrgb(linear[2] * ratio))
-  return shadowed / shown
-}
-
 interface EnhancedPart {
   mesh: UnityMesh
   original: UnityMaterial
@@ -266,12 +190,11 @@ export class EnhancedRender implements ViewerExtension {
     ...DEFAULT_ENHANCED_RENDER_SETTINGS,
   }
 
-  private readonly depthTexture = new THREE.DepthTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE, THREE.UnsignedIntType)
-  /** its depth is the shadow map the model samples; its colour holds the same depth as 8 bits, for the ground */
-  private readonly shadowTarget = new THREE.WebGLRenderTarget(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE, {
-    stencilBuffer: false,
-  })
-  private readonly shadowCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10)
+  /** 阴影贴图：投射体沿光源画一遍深度（见 shadowMap.ts） */
+  private readonly shadow = new ShadowMap()
+  /** 地面阴影：铺在落地点上、把阴影乘到背景上的那块平面（见 groundShadow.ts） */
+  private readonly groundShadow = new GroundShadow(this.shadow)
+  /** 投射体都挂在这个场景里，交给 shadow 去画 */
   private readonly casterScene = new THREE.Scene()
 
   private readonly surfaceDepthTexture = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType)
@@ -321,23 +244,10 @@ export class EnhancedRender implements ViewerExtension {
   /** what every occlusion pass reads of the camera: the tangent of half its field of view, its near and far plane */
   private readonly cameraParams = new THREE.Vector4()
 
-  /** takes the model's shadow on the ground; the only object the extension puts into the engine's scene */
-  private readonly ground: THREE.Mesh<THREE.PlaneGeometry, THREE.RawShaderMaterial>
-  private groundScene: THREE.Scene | null = null
-
   /** the uniforms every enhanced material and stand-in shares */
   private readonly shared: Record<string, THREE.IUniform> = {
-    [ENH_UNIFORMS.shadowMap]: { value: this.depthTexture },
-    // x = 1: nothing is shadowed until the first enhanced frame; y and z are set on every enhanced frame
-    [ENH_UNIFORMS.shadowParams]: { value: new THREE.Vector3(1, 0, 0) },
-    [ENH_UNIFORMS.shadowDepth]: { value: this.shadowTarget.texture },
-    [ENH_UNIFORMS.penumbra]: {
-      value: new THREE.Vector4(MAX_PENUMBRA_TEXELS, PENUMBRA_PER_DEPTH, MAX_PENUMBRA_TEXELS, SHADOW_MAP_SIZE),
-    },
-    [ENH_UNIFORMS.shadowMatrix]: { value: new THREE.Matrix4() },
-    [ENH_UNIFORMS.lightMatrix]: { value: new THREE.Matrix4() },
-    [ENH_UNIFORMS.lightDir]: { value: new THREE.Vector3(0, 1, 0) },
-    [ENH_UNIFORMS.normalBias]: { value: 0 },
+    // 阴影贴图和光源方向由 shadowMap 自己管，这里接进同一份对象
+    ...this.shadow.samplers,
     [ENH_UNIFORMS.specular]: {
       value: DEFAULT_ENHANCED_RENDER_SETTINGS.specularStrength * SPECULAR_GAIN,
     },
@@ -351,7 +261,6 @@ export class EnhancedRender implements ViewerExtension {
   }
 
   private readonly sphereCenter = new THREE.Vector3()
-  private readonly tmpVector = new THREE.Vector3()
   private readonly tmpSize = new THREE.Vector3()
   private readonly bufferSize = new THREE.Vector2()
   /** half the diagonal of the model's extent over its default clip, in world units */
@@ -361,7 +270,6 @@ export class EnhancedRender implements ViewerExtension {
   private readonly tmpBox = new THREE.Box3()
   /** the shade colour of the model's materials as a share of their lit colour, in luminance */
   private modelShade = DEFAULT_SHADE_RATIO
-  private readonly background = new THREE.Color()
 
   private parts: EnhancedPart[] = []
   private root: THREE.Group | null = null
@@ -384,12 +292,6 @@ export class EnhancedRender implements ViewerExtension {
   private readonly tmpMatrix = new THREE.Matrix4()
 
   constructor() {
-    // the game samples its shadow map through a comparison sampler (sampler2DShadow); with linear filtering
-    // every sample is the hardware's bilinear comparison
-    this.depthTexture.minFilter = THREE.LinearFilter
-    this.depthTexture.magFilter = THREE.LinearFilter
-    this.depthTexture.compareFunction = THREE.LessEqualCompare
-    this.shadowTarget.depthTexture = this.depthTexture
     // where no caster is drawn the depth stays at its maximum
     this.casterScene.background = new THREE.Color(1, 1, 1)
 
@@ -447,37 +349,13 @@ export class EnhancedRender implements ViewerExtension {
     this.passMesh = new THREE.Mesh(this.passGeometry, this.occlusionMaterial)
     this.passMesh.frustumCulled = false
     this.passScene.add(this.passMesh)
+  }
 
-    this.ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(2, 2),
-      new THREE.RawShaderMaterial({
-        glslVersion: THREE.GLSL3,
-        vertexShader: GROUND_VS,
-        fragmentShader: GROUND_FS,
-        uniforms: {
-          uEnhViewProj: { value: new THREE.Matrix4() },
-          uEnhGroundOrigin: { value: new THREE.Vector4() },
-          uEnhGroundFactor: { value: 1 },
-          [ENH_UNIFORMS.shadowDepth]: this.shared[ENH_UNIFORMS.shadowDepth],
-          [ENH_UNIFORMS.penumbra]: this.shared[ENH_UNIFORMS.penumbra],
-          [ENH_UNIFORMS.shadowMap]: this.shared[ENH_UNIFORMS.shadowMap],
-          [ENH_UNIFORMS.shadowMatrix]: this.shared[ENH_UNIFORMS.shadowMatrix],
-          [ENH_UNIFORMS.shadowParams]: this.shared[ENH_UNIFORMS.shadowParams],
-        },
-        // what it draws multiplies the canvas: 1 leaves the background, less darkens it. three multiplies
-        // (`dst * src + dst * (1 - src.a)`) only for a premultiplied material; the shader writes alpha 1
-        transparent: true,
-        blending: THREE.MultiplyBlending,
-        premultipliedAlpha: true,
-        depthWrite: false,
-      }),
-    )
-    // drawn behind the model's transparent parts; three places it by this order, the extension does not move it
-    this.ground.renderOrder = -1
-    this.ground.frustumCulled = false
-    // the plane is placed through its uniforms, not through the mesh
-    this.ground.matrixAutoUpdate = false
-    this.ground.visible = false
+  /**
+   * 重新收一遍模型：根节点里挂了新的、或者摘掉了旧的之后调用。增强材质会重新建一遍（原来那份释放掉）
+   */
+  remount(): void {
+    this.mount(this.root)
   }
 
   configure(patch: Partial<EnhancedRenderSettings>): void {
@@ -492,7 +370,7 @@ export class EnhancedRender implements ViewerExtension {
   beforeFrame(frame: ViewerFrameContext): void {
     if (this.disposed) return
     this.frame = frame
-    this.attachGround(frame.scene)
+
     if (frame.root !== this.root) this.mount(frame.root)
     if (this.active !== this.settings.enabled) {
       if (this.settings.enabled && !this.built) {
@@ -503,25 +381,30 @@ export class EnhancedRender implements ViewerExtension {
         part.mesh.material = this.settings.enabled && part.enhanced ? part.enhanced : part.original
       }
       this.active = this.settings.enabled
-      if (!this.active) this.ground.visible = false
+      if (!this.active) this.groundShadow.visible = false
     }
     if (!this.active) return
 
     // the enhanced shaders hold these textures in samplers whether or not they are drawn into this frame: until
     // a render target is set up its sampler would sit on an ordinary texture, and for a comparison sampler
     // (the shadow map) WebGL rejects every draw, e.g. on a page that starts with the shadow strength at 0
-    frame.renderer.initRenderTarget(this.shadowTarget)
+    this.shadow.init(frame.renderer)
     frame.renderer.initRenderTarget(this.occlusionMapTarget)
 
     const { shadowStrength, occlusion } = this.settings
-    this.shared[ENH_UNIFORMS.lightDir].value.copy(frame.lightDir)
-    this.shared[ENH_UNIFORMS.shadowParams].value.x = 1 - shadowStrength
-    // the narrowest penumbra is a share of a pixel of the page, and the canvas has `pixelRatio` of those
-    this.shared[ENH_UNIFORMS.shadowParams].value.z = MIN_PENUMBRA_PIXELS * frame.renderer.getPixelRatio()
+    this.shadow.setLightDir(frame.lightDir)
     this.measure(frame)
     // the model's own shadow and its shadow on the ground come out of the same map
     if (shadowStrength > 0) this.drawShadowMap(frame)
-    this.placeGround(frame)
+    this.groundShadow.attachTo(frame.scene)
+    this.groundShadow.update({
+      renderer: frame.renderer,
+      camera: frame.camera,
+      origin: frame.ground,
+      reach: this.modelRadius * GROUND_REACH,
+      strength: shadowStrength,
+      shade: this.modelShade,
+    })
     if (occlusion > 0) this.drawOcclusion(frame)
     // the frames after a gap have nothing of this model to average with
     else this.hasHistory = false
@@ -531,19 +414,12 @@ export class EnhancedRender implements ViewerExtension {
     if (this.disposed) return
     this.disposed = true
     this.mount(null)
-    this.groundScene?.remove(this.ground)
-    this.ground.geometry.dispose()
-    this.ground.material.dispose()
-    for (const target of [
-      this.shadowTarget,
-      this.surfaceTarget,
-      this.occlusionTarget,
-      ...this.historyTargets,
-      this.occlusionMapTarget,
-    ]) {
+    this.groundShadow.dispose()
+    this.shadow.dispose()
+    for (const target of [this.surfaceTarget, this.occlusionTarget, ...this.historyTargets, this.occlusionMapTarget]) {
       target.dispose()
     }
-    for (const texture of [this.depthTexture, this.surfaceDepthTexture]) texture.dispose()
+    this.surfaceDepthTexture.dispose()
     this.passGeometry.dispose()
     this.occlusionMaterial.dispose()
     this.temporalMaterial.dispose()
@@ -551,13 +427,6 @@ export class EnhancedRender implements ViewerExtension {
   }
 
   // ─── model ──────────────────────────────────────────────────────────────────
-
-  private attachGround(scene: THREE.Scene): void {
-    if (this.groundScene === scene) return
-    this.groundScene?.remove(this.ground)
-    this.groundScene = scene
-    scene.add(this.ground)
-  }
 
   private mount(root: THREE.Group | null): void {
     for (const part of this.parts) {
@@ -572,7 +441,7 @@ export class EnhancedRender implements ViewerExtension {
     this.built = false
     this.active = false
     this.hasHistory = false
-    this.ground.visible = false
+    this.groundShadow.visible = false
     if (!root) return
     root.traverse((object) => {
       const mesh = object as UnityMesh
@@ -598,7 +467,7 @@ export class EnhancedRender implements ViewerExtension {
       if (!material) continue
       if ((original.userData as MaterialUserData).queue < TRANSPARENT_QUEUE) {
         // the game's ShadowCaster pass is Cull Off
-        part.caster = this.createStandIn(part.mesh, material, casterVs, CASTER_FS, THREE.DoubleSide, this.shadowCamera)
+        part.caster = this.createStandIn(part.mesh, material, casterVs, CASTER_FS, THREE.DoubleSide, null)
         this.casterScene.add(part.caster)
         // the depth and the normal are the surface's own vertex stage, seen from the camera the main draw uses
         part.depth = this.createStandIn(part.mesh, material, surfaceVs, SURFACE_FS, material.side, null)
@@ -717,71 +586,19 @@ export class EnhancedRender implements ViewerExtension {
    * rotated. Its centre is put on the shadow map's texel grid so the texels do not crawl while the model moves.
    */
   private drawShadowMap(frame: ViewerFrameContext): void {
-    const camera = this.shadowCamera
-    const radius = this.modelRadius
-    const center = this.sphereCenter
-
-    const light = frame.lightDir
-    camera.up.set(0, 1, 0)
-    if (Math.abs(light.y) > 0.999) camera.up.set(0, 0, 1)
-    camera.position.copy(center).addScaledVector(light, radius * 3)
-    camera.lookAt(center)
-    camera.left = -radius
-    camera.right = radius
-    camera.top = radius
-    camera.bottom = -radius
-    camera.near = radius
-    camera.far = radius * 5
-    camera.updateProjectionMatrix()
-    camera.updateMatrixWorld()
-
-    // snap: shift the camera in its own image plane until the centre lies on a texel corner
-    const texel = (2 * radius) / SHADOW_MAP_SIZE
-    const e = camera.matrixWorld.elements
-    const x = e[0] * center.x + e[1] * center.y + e[2] * center.z
-    const y = e[4] * center.x + e[5] * center.y + e[6] * center.z
-    camera.position.addScaledVector(this.tmpVector.set(e[0], e[1], e[2]), Math.round(x / texel) * texel - x)
-    camera.position.addScaledVector(this.tmpVector.set(e[4], e[5], e[6]), Math.round(y / texel) * texel - y)
-    camera.updateMatrixWorld()
-
-    this.shared[ENH_UNIFORMS.lightMatrix].value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
-    this.shared[ENH_UNIFORMS.shadowMatrix].value
-      .copy(BIAS_MATRIX)
-      .multiply(camera.projectionMatrix)
-      .multiply(camera.matrixWorldInverse)
-    this.shared[ENH_UNIFORMS.normalBias].value = NORMAL_BIAS_TEXELS * texel
-    this.shared[ENH_UNIFORMS.shadowParams].value.y = (DEPTH_BIAS_TEXELS * texel) / (camera.far - camera.near)
-
     // the viewer hides parts through their group's visibility (optional parts, animation-driven renderers)
     for (const part of this.parts) {
       if (part.caster) part.caster.visible = shownIn(part.mesh)
     }
-    const renderer = frame.renderer
-    const target = renderer.getRenderTarget()
-    renderer.setRenderTarget(this.shadowTarget)
-    renderer.render(this.casterScene, this.shadowCamera)
-    renderer.setRenderTarget(target)
-  }
-
-  /** Lays the ground on the model's landing point, the plane the engine puts its grid on */
-  private placeGround(frame: ViewerFrameContext): void {
-    const visible = this.settings.shadowStrength > 0 && frame.root !== null
-    this.ground.visible = visible
-    if (!visible) return
-    // the controls have moved the camera since its matrices were last updated
-    const camera = frame.camera
-    camera.updateMatrixWorld()
-    const { uniforms } = this.ground.material
-    uniforms.uEnhViewProj.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
-    uniforms.uEnhGroundOrigin.value.set(frame.ground.x, frame.ground.y, frame.ground.z, this.modelRadius * GROUND_REACH)
-    // the ground faces up, so it takes the shadow in proportion to the light's height above the horizon
-    frame.renderer.getClearColor(this.background)
-    const facing = Math.max(frame.lightDir.y, 0)
-    uniforms.uEnhGroundFactor.value = groundFactor(
-      this.background,
-      this.settings.shadowStrength * facing,
-      this.modelShade,
-    )
+    this.shadow.update({
+      renderer: frame.renderer,
+      casters: this.casterScene,
+      center: this.sphereCenter,
+      radius: this.modelRadius,
+      lightDir: frame.lightDir,
+      strength: this.settings.shadowStrength,
+      pixelRatio: frame.renderer.getPixelRatio(),
+    })
   }
 
   // ─── ambient occlusion ──────────────────────────────────────────────────────

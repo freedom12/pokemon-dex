@@ -75,6 +75,8 @@ export interface Stop {
 export interface RowOptions {
   source: ModelSource
   scene: THREE.Scene
+  /** 模型挂到这个组里：增强渲染要一个根节点把模型包起来（见 lineupScene 的 setEnhanced） */
+  models: THREE.Group
   camera: THREE.Camera
   environment: ModelEnvironment
   renderer: THREE.WebGLRenderer
@@ -119,6 +121,7 @@ export class Row {
   private readonly balls: Balls
   private readonly source: ModelSource
   private readonly scene: THREE.Scene
+  private readonly models: THREE.Group
   private readonly camera: THREE.Camera
   private readonly environment: ModelEnvironment
   private readonly renderer: THREE.WebGLRenderer
@@ -128,6 +131,7 @@ export class Row {
   constructor(options: RowOptions) {
     this.source = options.source
     this.scene = options.scene
+    this.models = options.models
     this.camera = options.camera
     this.environment = options.environment
     this.renderer = options.renderer
@@ -443,7 +447,7 @@ export class Row {
     }
     // 排进队伍之前不画
     mounted.root.visible = false
-    this.scene.add(mounted.root)
+    this.models.add(mounted.root)
     this.mounted.add(stop)
     preload(mounted, this.renderer, this.scene, this.camera)
     const placed = this.placed

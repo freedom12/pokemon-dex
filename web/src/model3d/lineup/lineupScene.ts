@@ -19,6 +19,7 @@
 import * as THREE from 'three'
 import { compareTransparent, ModelEnvironment, updateTransparentOrder } from '../renderer/modelRuntime'
 import { DEFAULT_LIGHTING } from '../renderer/sceneLight'
+import { EnhancedRender } from '../enhance/enhancedRender'
 import { Dolly } from './dolly'
 import { FloorLabel } from './floorLabel'
 import { COVE_RADIUS, GridRoom, ROOM_COLOURS } from './gridRoom'
@@ -58,6 +59,11 @@ export class LineupScene {
   private readonly canvas: HTMLCanvasElement
   private readonly renderer: THREE.WebGLRenderer
   private readonly scene = new THREE.Scene()
+  /** 模型都挂在它里面（队伍往这里加，放掉时摘下来）：增强渲染也把它当根节点 */
+  private readonly holder = new THREE.Group()
+  private enhance: EnhancedRender | null = null
+  /** 上一帧有几个模型：变了就让增强渲染重新收一遍 */
+  private holdCount = -1
   private readonly camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 300)
   private readonly environment = new ModelEnvironment()
   private readonly room = new GridRoom()
@@ -117,9 +123,11 @@ export class LineupScene {
     this.renderer.setTransparentSort(compareTransparent)
     this.floorLabel = new FloorLabel(this.scene, canvas, this.renderer.capabilities.getMaxAnisotropy())
 
+    this.scene.add(this.holder)
     this.row = new Row({
       source: new ModelSource(options.baseUrl),
       scene: this.scene,
+      models: this.holder,
       camera: this.camera,
       environment: this.environment,
       renderer: this.renderer,
@@ -213,6 +221,18 @@ export class LineupScene {
     this.frame(dt, draw)
   }
 
+  /** 增强渲染：阴影、高光、边缘光、遮蔽（模型查看页的那一套）。模型是这个场景的，阴影按整条队伍近似 */
+  setEnhanced(enabled: boolean): void {
+    if (enabled) {
+      if (!this.enhance) this.enhance = new EnhancedRender()
+      this.enhance.configure({ enabled: true })
+      // 下一帧换一个根，强制重新挂载
+      this.holdCount = -1
+    } else {
+      this.enhance?.configure({ enabled: false })
+    }
+  }
+
   /** 还在构建的模型数：导出时等它归零，画面才不会缺一只 */
   get building(): number {
     return this.row.building
@@ -264,6 +284,7 @@ export class LineupScene {
     cancelAnimationFrame(this.rafId)
     this.timer.dispose()
     this.resizeObserver.disconnect()
+    this.enhance?.dispose()
     this.row.dispose()
     this.floorLabel.dispose()
     this.progressListeners.clear()
@@ -301,10 +322,46 @@ export class LineupScene {
     this.animate(dt)
     this.applyPose()
     if (draw) {
+      if (this.enhance) this.enhanceFrame()
       this.floorLabel.update(this.row, x, this.entered, this.dolly.height, this.camera, dt)
       this.renderer.render(this.scene, this.camera)
     }
     this.notify()
+  }
+
+  /**
+   * 增强渲染：阴影、高光、边缘光、遮蔽。它按"一个模型的包围盒和落脚点"工作，这里用整段队伍可见部分的
+   * 包围盒顶上 —— 阴影和地面阴影是按整条队伍近似的，不是逐只精确
+   */
+  private enhanceFrame(): void {
+    const enhance = this.enhance
+    if (!enhance) return
+    // 模型集合变了：让增强渲染重新收一遍，新挂上的模型才会换上增强材质
+    if (this.holder.children.length !== this.holdCount) {
+      this.holdCount = this.holder.children.length
+      enhance.remount()
+    }
+    enhance.beforeFrame({
+      renderer: this.renderer,
+      scene: this.scene,
+      camera: this.camera,
+      root: this.holder,
+      bounds: this.mountedBounds(),
+      lightDir: this.environment.light.worldDir,
+      // 地面阴影落在镜头正下方：整条队伍共用一块，避免每只都画一块
+      ground: new THREE.Vector3(this.dolly.x - this.row.shift, 0, this.dolly.push),
+    })
+  }
+
+  /** 挂着的那几只合起来的包围盒：增强渲染的阴影相机按它铺 */
+  private mountedBounds(): THREE.Box3 {
+    const box = new THREE.Box3()
+    const root = this.holder
+    root.updateWorldMatrix(true, true)
+    for (const stop of this.row.mounted) {
+      if (stop.shown) box.expandByObject(stop.shown.mounted.root)
+    }
+    return box.isEmpty() ? box.setFromCenterAndSize(new THREE.Vector3(), new THREE.Vector3(1, 1, 1)) : box
   }
 
   /** 画面能看到多宽，米 */
@@ -357,6 +414,7 @@ export class LineupScene {
   // ─── 画面 ───────────────────────────────────────────────────────────────────
 
   private applyPose(): void {
+    this.environment.light.update(this.camera)
     const view = this.dolly.height
     const push = this.dolly.push
     // 镜头平视，正对队伍
