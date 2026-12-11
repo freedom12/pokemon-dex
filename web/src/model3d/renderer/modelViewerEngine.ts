@@ -19,6 +19,7 @@ import {
   compareTransparent,
   createMeshUvEdgesReader,
   disposeModel,
+  GROUND_CUT_SHADER,
   ModelEnvironment,
   type MountedModel,
   mountModel,
@@ -74,8 +75,6 @@ const FRAME_MARGIN = 1.08
  */
 const ORIGINAL_HALF_HEIGHT = 1
 const ORIGINAL_TARGET_Y = 0.8
-/** The only shader that discards everything below the model's origin */
-const GROUND_CUT_SHADER = 'MT/GroundEffect1st'
 /** How far the top view leans towards the model's front: enough to look straight down without a degenerate up vector */
 const TOP_TILT = THREE.MathUtils.degToRad(1)
 /** Standard views, as the direction from the look-at point to the camera (+Z is the model's front, +X its left side) */

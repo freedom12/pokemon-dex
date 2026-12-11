@@ -12,6 +12,8 @@
     "fetch-battle-usage-scvi": "tsx scripts/fetch-battle-usage-scvi.ts",
     "fetch-battle-usage-swsh": "tsx scripts/fetch-battle-usage-swsh.ts",
     "dev": "vite",
+    "bounds": "tsx scripts/build-model-bounds.ts",
+    "test": "tsx --test \"src/model3d/lineup/__tests__/*.test.ts\"",
     "typecheck": "vue-tsc --noEmit",
     "build": "tsx scripts/build-data.ts && vue-tsc --noEmit && vite build",
     "preview": "vite preview",

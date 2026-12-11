@@ -35,6 +35,9 @@ interface Disposable {
 
 type UnityMesh = THREE.Mesh<THREE.BufferGeometry, THREE.RawShaderMaterial>
 
+/** The only shader that discards everything below the model's origin */
+export const GROUND_CUT_SHADER = 'MT/GroundEffect1st'
+
 /**
  * What a scene gives every model it shows: the light and the clock they are drawn with, Unity's fallback textures,
  * and the shader programs, each prepared once for the scene however many models draw with it.

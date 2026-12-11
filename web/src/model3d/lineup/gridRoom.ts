@@ -77,11 +77,11 @@ void main() {
 }
 `
 
-/** 方格的底色和线色，画面上的 sRGB 数值 */
+/** 方格的底色和线色，画面上的 sRGB 数值。线是灰的：地上的名牌直接写在格线上，深色的字才认得出来 */
 export const ROOM_COLOURS = {
   paper: new THREE.Vector3(0.855, 0.863, 0.871),
-  inkMinor: new THREE.Vector3(0.4, 0.41, 0.42),
-  ink: new THREE.Vector3(0.07, 0.075, 0.08),
+  inkMinor: new THREE.Vector3(0.68, 0.68, 0.68),
+  ink: new THREE.Vector3(0.5, 0.5, 0.5),
 }
 
 export class GridRoom {

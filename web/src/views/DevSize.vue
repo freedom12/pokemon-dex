@@ -5,14 +5,44 @@
         <div class="page-title">体型对比</div>
       </div>
       <div class="size-tools">
-        <input
-          v-model="query"
-          class="search-bar"
-          style="width: 320px; max-width: 100%"
-          placeholder="跳到某一只：名称 / 图鉴号"
-          aria-label="跳到某一只宝可梦"
-          @change="jump"
-        />
+        <div class="size-jump">
+          <input
+            v-model="query"
+            class="search-bar"
+            placeholder="跳到某一只：名称 / 图鉴号"
+            aria-label="跳到某一只宝可梦"
+            role="combobox"
+            :aria-expanded="showHits"
+            aria-controls="size-hits"
+            :aria-activedescendant="showHits ? `size-hit-${hits[active]}` : undefined"
+            autocomplete="off"
+            @focus="searching = true"
+            @blur="searching = false"
+            @input="onQuery"
+            @keydown="onQueryKey"
+          />
+          <ul v-if="showHits" id="size-hits" ref="hitsRef" class="size-hits" role="listbox">
+            <li
+              v-for="(hit, i) in hits"
+              :id="`size-hit-${hit}`"
+              :key="hit"
+              class="size-hit"
+              :class="{ active: i === active }"
+              role="option"
+              :aria-selected="i === active"
+              @mousedown.prevent
+              @mousemove="active = i"
+              @click="choose(hit)"
+            >
+              <span class="size-hit-dex">{{ dexLabel(rows[hit].p) }}</span>
+              <span class="size-hit-name">
+                {{ rows[hit].p.name }}<span v-if="rows[hit].p.form" class="size-hit-form">{{ rows[hit].p.form }}</span>
+                <span v-if="rows[hit].female" class="size-hit-female">♀</span>
+              </span>
+              <span class="size-hit-model">{{ rows[hit].female ? rows[hit].p.modelFemale : rows[hit].p.model }}</span>
+            </li>
+          </ul>
+        </div>
       </div>
     </div>
 
@@ -21,14 +51,6 @@
     <template v-else>
       <div class="size-stage">
         <PokemonLineup ref="lineupRef" :entries="entries" :playing="playing" :speed="speed" @progress="onProgress" />
-        <div v-if="current" class="size-caption">
-          <span class="size-caption-dex">{{ dexLabel(current.p) }}</span>
-          <span class="size-caption-name">
-            {{ current.p.name }}<span v-if="current.female" class="size-caption-female">♀</span
-            ><span v-if="current.p.form" class="size-caption-form">{{ current.p.form }}</span>
-          </span>
-          <span class="size-caption-height">身高 {{ current.p.height }}</span>
-        </div>
       </div>
 
       <div class="size-controls">
@@ -71,7 +93,8 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { getPokemon } from '../data'
+import { getModelBounds, getPokemon } from '../data'
+import { decodeBounds } from '../model3d/lineup/bounds'
 import type { LineupEntry, LineupProgress } from '../model3d'
 import type { Pokemon } from '../types'
 
@@ -85,6 +108,10 @@ const PokemonLineup = defineAsyncComponent(() => import('../components/PokemonLi
 const SPEEDS = [0.5, 1, 1.5, 2, 3, 4]
 /** 图鉴号在这之后有独立雌性模型的，雌性也排进队伍 */
 const FEMALE_AFTER = 493
+/** 无极巨化的无极汰那没有自己的模型，用的还是普通形态那一个：不排进队伍 */
+const NO_OWN_MODEL = new Set(['DI0890001'])
+/** 下拉里最多列这么多条，要后面的就输入得更具体 */
+const MAX_HITS = 100
 
 /** 队伍里的一行：图鉴里的一只，或者它的雌性 */
 interface Row {
@@ -99,10 +126,15 @@ const rows = shallowRef<Row[]>([])
 const entries = shallowRef<LineupEntry[]>([])
 
 const query = ref('')
+/** 搜索框有没有焦点；选过一条或者按了 Esc 之后，改了输入才再展开 */
+const searching = ref(false)
+const dismissed = ref(false)
+const active = ref(0)
+const hitsRef = ref<HTMLElement | null>(null)
 const playing = ref(true)
 const speed = ref(1)
-const progress = shallowRef<LineupProgress>({ index: 0, ended: false })
-/** 拖动进度条时先只移动滑块、改名字，松手才跳过去 */
+const progress = shallowRef<LineupProgress>({ index: 0, entered: 0, ended: false })
+/** 拖动进度条时先只移动滑块，松手才跳过去 */
 const scrubIndex = ref<number | null>(null)
 const lineupRef = ref<InstanceType<typeof PokemonLineup> | null>(null)
 
@@ -110,10 +142,62 @@ function dexLabel(p: Pokemon): string {
   return `#${String(p.dexNum).padStart(4, '0')}${p.formNo ? `-${p.formNo}` : ''}`
 }
 
-const shownIndex = computed(() =>
-  Math.min(Math.max(scrubIndex.value ?? progress.value.index, 0), rows.value.length - 1),
-)
-const current = computed(() => rows.value[shownIndex.value] ?? null)
+const shownIndex = computed(() => Math.min(Math.max(scrubIndex.value ?? progress.value.index, 0), rows.value.length - 1))
+
+/** 名称、形态里带着输入的字，或者图鉴号正好是它（25 / 025 / 25-1 都行） */
+function matches(row: Row, text: string): boolean {
+  const dex = `${row.p.dexNum}${row.p.formNo ? `-${row.p.formNo}` : ''}`
+  return (
+    row.p.name.toLowerCase().includes(text) ||
+    row.p.form.toLowerCase().includes(text) ||
+    dex === text.replace(/^#/, '').replace(/^0+/, '')
+  )
+}
+
+/** 对得上的那几只在队伍里的序号，按队伍的先后 */
+const hits = computed(() => {
+  const text = query.value.trim().toLowerCase()
+  if (!text) return []
+  const found: number[] = []
+  rows.value.forEach((row, index) => {
+    if (matches(row, text)) found.push(index)
+  })
+  return found.slice(0, MAX_HITS)
+})
+const showHits = computed(() => searching.value && !dismissed.value && hits.value.length > 0)
+
+function onQuery() {
+  dismissed.value = false
+  active.value = 0
+  if (hitsRef.value) hitsRef.value.scrollTop = 0
+}
+
+/** 上下键换选中的那一条，回车跳过去，Esc 收起；输入法组字时的按键不算 */
+function onQueryKey(e: KeyboardEvent) {
+  if (e.isComposing) return
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (!showHits.value) return
+    e.preventDefault()
+    const count = hits.value.length
+    active.value = (active.value + (e.key === 'ArrowDown' ? 1 : count - 1)) % count
+  } else if (e.key === 'Enter') {
+    if (!showHits.value) return
+    e.preventDefault()
+    choose(hits.value[active.value])
+  } else if (e.key === 'Escape') {
+    dismissed.value = true
+  }
+}
+
+function choose(index: number) {
+  dismissed.value = true
+  seek(index)
+}
+
+// 上下键选到的那一条要看得见
+watch(active, () => {
+  hitsRef.value?.children[active.value]?.scrollIntoView({ block: 'nearest' })
+})
 
 function onProgress(next: LineupProgress) {
   progress.value = next
@@ -146,19 +230,6 @@ function onScrubEnd(e: Event) {
   scrubIndex.value = null
 }
 
-/** 输入的是名称 / 图鉴号，或者只是其中的一部分：跳到第一只对得上的 */
-function jump() {
-  const text = query.value.trim().toLowerCase()
-  if (!text) return
-  const hit = rows.value.findIndex(
-    (row) =>
-      row.p.name.toLowerCase().includes(text) ||
-      row.p.form.toLowerCase().includes(text) ||
-      dexLabel(row.p).slice(1) === text.replace(/^#/, ''),
-  )
-  if (hit >= 0) seek(hit)
-}
-
 function onKey(e: KeyboardEvent) {
   const target = e.target as HTMLElement | null
   if (target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName)) return
@@ -181,9 +252,11 @@ function onKey(e: KeyboardEvent) {
 onMounted(async () => {
   try {
     const list = await getPokemon()
+    // 构建阶段量好的包围盒：有它，队伍一交进来就整条排开；读不到也只是等模型构建出来再排
+    const measured = await getModelBounds().catch(() => ({}) as Record<string, number[]>)
     // 和模型检查页同一个顺序：图鉴号、形态编号、条目 id；有独立雌性模型的排在雄性后面；极巨化的都排在最后
     rows.value = list
-      .filter((p) => p.model)
+      .filter((p) => p.model && !NO_OWN_MODEL.has(p.id))
       .sort(
         (a, b) =>
           Number(a.isDMax) - Number(b.isDMax) || a.dexNum - b.dexNum || a.formNo - b.formNo || a.id.localeCompare(b.id),
@@ -195,14 +268,18 @@ onMounted(async () => {
     // 同一形态的 k 条目共用一个模型，只差模型的可见组（霜奶仙的糖饰）：kN 对应第 N 组
     entries.value = rows.value.map(({ p, female }) => {
       const k = /k(\d+)$/.exec(p.id)
+      const model = female ? p.modelFemale : p.model
       return {
         id: female ? `${p.id}F` : p.id,
         name: p.name,
         height: p.height,
-        model: female ? p.modelFemale : p.model,
+        form: p.form,
+        female,
+        model,
         group: k ? Number(k[1]) : 0,
-        // 超极巨化的模型在数据里只有真实大小的一成左右，按图鉴身高放大；别的本来就是真实大小
-        realSize: p.isDMax ? parseFloat(p.height) : null,
+        // 超极巨化的模型在数据里只有真实大小的一成左右，队伍里统一放大十倍；别的本来就是真实大小
+        gigantamax: p.isDMax,
+        bounds: measured[model] ? decodeBounds(measured[model]) : null,
       }
     })
     loaded.value = true
@@ -231,58 +308,84 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 
+.size-jump {
+  position: relative;
+  width: 320px;
+  max-width: 100%;
+}
+
+/* 候选列表和模型检查页的列表同一套样式（DevModel.vue 的 .dev-list / .dev-row），只是浮在搜索框下面 */
+.size-hits {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 200;
+  max-height: 420px;
+  overflow-y: auto;
+  padding: 4px;
+  list-style: none;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.size-hit {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) minmax(0, 112px);
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.size-hit:hover {
+  background: rgba(var(--accent-rgb), 0.08);
+}
+
+.size-hit.active {
+  background: rgba(var(--accent-rgb), 0.16);
+}
+
+.size-hit-dex {
+  color: var(--text2);
+  font-variant-numeric: tabular-nums;
+}
+
+.size-hit-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.size-hit-form {
+  margin-left: 6px;
+  color: var(--text2);
+  font-size: 12px;
+}
+
+.size-hit-female {
+  margin-left: 4px;
+  color: var(--accent-purple);
+  font-weight: 700;
+}
+
+.size-hit-model {
+  color: var(--text2);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .size-stage {
   flex: 1;
   position: relative;
   min-height: 0;
-}
-
-/* 画面左下角：现在对着哪一只。盖在浅色的画面上，字用深色 */
-.size-caption {
-  position: absolute;
-  left: 10px;
-  bottom: 10px;
-  z-index: 3;
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  max-width: calc(100% - 20px);
-  padding: 7px 12px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.5);
-  background: rgba(248, 249, 249, 0.82);
-  backdrop-filter: blur(8px);
-  box-shadow: 0 1px 4px rgba(20, 27, 45, 0.12);
-  color: #1f2733;
-  font-size: 14px;
-  pointer-events: none;
-}
-
-.size-caption-dex {
-  color: #52606d;
-  font-size: 12px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
-.size-caption-name {
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.size-caption-female,
-.size-caption-form {
-  margin-left: 6px;
-  color: #52606d;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.size-caption-height {
-  color: #52606d;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 .size-controls {

@@ -305,6 +305,8 @@ export const getDexList = async (lang?: string): Promise<DexListEntry[]> => {
 export const getStats = (lang?: string): Promise<{ id: string; name: string }[]> => load('stats', lang ?? currentLang.value)
 export const getGameGroups = (): Promise<GameGroup[]> => loadGlobal('gameGroups')
 export const getLearnsets = (): Promise<Learnsets> => loadGlobal<Learnsets>('learnsets')
+/** 每个模型的包围盒，构建阶段量的（scripts/build-model-bounds.ts）：模型名 → 一个范围六个数，吼叫的跟在后面 */
+export const getModelBounds = (): Promise<Record<string, number[]>> => loadGlobal('modelBounds')
 
 // ── 对战使用率数据 ──
 export const getBattleSeasons = (game = 'scvi'): Promise<BattleSeason[]> => loadGlobal(`battle-usage/${game}/rankmatch`)
