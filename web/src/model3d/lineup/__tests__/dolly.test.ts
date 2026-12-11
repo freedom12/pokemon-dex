@@ -75,7 +75,7 @@ test('暂停：减速停住，最远只到惯性滑到的地方', () => {
   assert.equal(dolly.reach, Infinity)
 })
 
-test('大的：画面按轨道退远、让路，出了画面回到默认；整段里高度都对得上轨道', () => {
+test('大的：画面按轨道退远、让路，出了这一段回到这一批的标准；整段里高度都对得上轨道', () => {
   const track = new Track([band(0, 2), band(20, 40, 20, 4)], ASPECT)
   const dolly = new Dolly()
   dolly.placeAt(-10, track)
@@ -91,10 +91,10 @@ test('大的：画面按轨道退远、让路，出了画面回到默认；整�
     near(dolly.height, track.heightAt(dolly.x), 1e-9)
     near(dolly.push, track.pushAt(dolly.x), 1e-9)
   }
-  // 后面那段空地走完（画面比默认高多少，就留多宽），画面回到默认
+  // 后面那段空地走完（画面比这一批的标准高多少，就留多宽）：画面回到这一批的标准，前后位置也是这一批的
   runUntil(dolly, track, 61)
   near(dolly.height, DEFAULT_HEIGHT, 1e-9)
-  near(dolly.push, 0, 1e-9)
+  near(dolly.push, 4, 1e-9)
 })
 
 test('正在走着时滑到下一只、上一只：速度从当时的接着变，不停死；到点了停在那儿', () => {

@@ -3,7 +3,7 @@
 // 每只宝可梦按真实大小站在方格地面上，面朝镜头，沿着 x 轴从左到右排开，中间都落在整米上。镜头在它们面前向右
 // 检阅，走到哪一只的正中时它正好吼到一半，镜头不停。画面多高默认固定；过大的那些前后各留出一段空地，镜头只在
 // 空地里缓入缓出地退远、回来，走完的那一刻它刚到画面中线 —— 它在画面正中的整段时间里画面是定住的，前后的宝可梦
-// 过中线时也一样。开始（跳转）时镜头停在目标的左边，画面先空着，目标从右边进画。
+// 过中线时也一样。跳转时镜头直接落在那一只的正中，它就在画面正中；之后接着往右检阅。
 //
 // 路线有头有尾，两头各站着一只精灵球（队伍里哪一只的模型还没构建出来，位置上也是它先站着）：起点是第一只
 // 整个还在画面外时的头一个整米，镜头从对着它开始；终点是最后一只整个出了画面之后的头一个整米，镜头走到那儿停。
@@ -24,7 +24,7 @@ import { FloorLabel } from './floorLabel'
 import { COVE_RADIUS, GridRoom, ROOM_COLOURS } from './gridRoom'
 import { ModelSource } from './modelSource'
 import { type LineupEntry, Row, type Stop } from './row'
-import { DEFAULT_HEIGHT, frameEdge, Track } from './track'
+import { Track } from './track'
 
 export type { LineupEntry }
 
@@ -55,8 +55,6 @@ const REBASE_AT = 200
 /** 换进吼叫、换回待机各用多久 */
 const ROAR_IN = 0.18
 const ROAR_OUT = 0.25
-/** 跳转过来时镜头停在目标左边的画面外，离画面右缘这么远 */
-const ENTER = 2
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
 
@@ -82,8 +80,6 @@ export class LineupScene {
   private dirty = false
   /** 镜头正对着的那一只 */
   private index = 0
-  /** 跳转之后还在从左边走向目标；暂停时跳转的，走到了就停在它中间 */
-  private approaching = false
   /** 滑过去之后正对着它、等它吼叫的那一只；-1 是没有 */
   private hail = -1
   private readonly roaring = new Set<Stop>()
@@ -148,30 +144,48 @@ export class LineupScene {
 
   // ─── 给页面的接口 ───────────────────────────────────────────────────────────
 
-  /** 队伍：按给出的先后从左到右排。镜头立刻对准第 `start` 只（缺省是第一只） */
-  setEntries(entries: LineupEntry[], start = 0): void {
+  /** 队伍：按给出的先后从左到右排。镜头先落在路线的起点上，从那儿开始检阅 */
+  setEntries(entries: LineupEntry[]): void {
     this.row.setEntries(entries)
-    this.seek(start)
+    this.seekStart()
   }
 
   /**
-   * 队伍从第 `index` 只重新排开，别处的模型都放掉；镜头停在它左边的画面外（它的左缘还在画面右缘外），走着
-   * 去接它。回到第一只就是回到路线的起点
+   * 队伍从第 `index` 只重新排开，别处的模型都放掉；镜头直接落在它正中的位置上，它就在画面正中，从头吼一声
    */
   seek(index: number): void {
     if (!this.row.length) return
-    const i = clamp(Math.round(index), 0, this.row.length - 1)
-    this.row.reset(i)
-    this.index = i
-    this.hail = -1
-    this.approaching = true
-    // 停在它左边的画面外：它的左缘还在画面右缘外 ENTER 米（按它那一批的画面算，过大的那一只才不会被切掉）
-    const target = this.row.at(i)?.slot
-    const start = (target?.left ?? 0) - frameEdge(this.camera.aspect, target?.height ?? DEFAULT_HEIGHT) - ENTER
+    this.jump(clamp(Math.round(index), 0, this.row.length - 1), 'centre')
+  }
+
+  /** 镜头跳到路线的起点：第一只整个还在画面右边时镜头所在的头一个整米，那儿摆着一只精灵球 */
+  seekStart(): void {
+    if (!this.row.length) return
+    this.jump(0, 'start')
+  }
+
+  /** 镜头跳到路线的终点：最后一只整个出了画面之后的头一个整米，那儿摆着一只精灵球 */
+  seekEnd(): void {
+    if (!this.row.length) return
+    this.jump(Math.max(this.row.last, 0), 'end')
+  }
+
+  /**
+   * 队伍从第 `index` 只重新排开、轨道重算，然后把镜头放到 `target` 上：它正中、路线的起点，或者路线的终点。
+   * 落在正中时它就在画面正中，从头吼一声；起点、终点上没有宝可梦（只有一只精灵球），不用吼
+   */
+  private jump(index: number, target: 'start' | 'centre' | 'end'): void {
+    this.row.reset(index)
+    this.index = index
     this.retrack()
-    this.dolly.placeAt(start, this.track)
-    this.row.cover(this.index, start, this.frameWidth)
-    this.row.prioritize(this.index)
+    const slot = this.row.at(index)?.slot
+    const fallback = slot?.centre ?? 0
+    const x =
+      target === 'start' ? (this.row.start ?? fallback) : target === 'end' ? (this.row.end ?? fallback) : fallback
+    this.hail = target === 'centre' ? index : -1
+    this.dolly.placeAt(x, this.track)
+    this.row.cover(index, x, this.frameWidth)
+    this.row.prioritize(index)
     this.notify()
   }
 
@@ -190,7 +204,6 @@ export class LineupScene {
     const target = this.row.at(to)?.slot?.centre
     if (target === undefined) return
     this.hail = to
-    this.approaching = false
     this.dolly.glideTo(target, this.frameWidth)
   }
 
@@ -243,18 +256,14 @@ export class LineupScene {
     // 暂停时着色器里的火苗、烟照常流动
     this.environment.light.time += dt
     if (this.dirty) this.retrack()
-    // 跳转之后哪怕是暂停着也走着去接目标
-    this.dolly.advance(dt, this.track, this.halt(), this.playing || this.approaching)
+    this.dolly.advance(dt, this.track, this.halt(), this.playing)
     const x = this.dolly.x
     if (Math.abs(x - this.row.shift) >= REBASE_AT) this.rebase()
-    // 接到跳转的目标了（停线是渐近的，差一毫米以内就算到了）
-    const origin = this.row.at(this.row.origin)
-    if (this.approaching && origin?.slot && x >= origin.slot.centre - 1e-3) this.approaching = false
     this.row.cover(this.index, x, this.frameWidth)
     this.row.sweep(x, this.frameWidth)
     this.row.standIns(this.index, x, this.frameWidth)
     this.salute()
-    const facing = this.row.facing(x, this.index, this.approaching)
+    const facing = this.row.facing(x, this.index)
     if (facing !== this.index) {
       this.index = facing
       this.row.prioritize(facing)
@@ -281,10 +290,7 @@ export class LineupScene {
    * 镜头前面要停下的那条线（队伍坐标）：排好的那一段的尽头、还没构建出来的那一只，或者是路线的终点
    */
   private halt(): number {
-    const origin = this.row.at(this.row.origin)
-    // 暂停时跳转过来的：走到目标中间就停
-    const until = !this.playing && this.approaching ? (origin?.slot?.centre ?? null) : null
-    return this.row.limit(this.dolly.x, this.frameWidth, until, this.index)
+    return this.row.limit(this.dolly.x, this.frameWidth, this.index)
   }
 
   /** 按现在的队伍重算轨道，连同路线到哪儿为止 */

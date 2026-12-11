@@ -9,8 +9,8 @@
           <input
             v-model="query"
             class="search-bar"
-            placeholder="跳到某一只：名称 / 图鉴号"
-            aria-label="跳到某一只宝可梦"
+            placeholder="跳转到名称 / 图鉴号"
+            aria-label="跳转到某一只宝可梦"
             role="combobox"
             :aria-expanded="showHits"
             aria-controls="size-hits"
@@ -54,7 +54,7 @@
       </div>
 
       <div class="size-controls">
-        <button type="button" class="size-btn" title="第一只" @click="seek(0)">⏮</button>
+        <button type="button" class="size-btn" title="起点" @click="seekStart">⏮</button>
         <button type="button" class="size-btn" title="上一只 (←)" @click="lineupRef?.step(-1)">‹</button>
         <button
           type="button"
@@ -65,7 +65,7 @@
           {{ playing ? '❚❚' : '▶' }}
         </button>
         <button type="button" class="size-btn" title="下一只 (→)" @click="lineupRef?.step(1)">›</button>
-        <button type="button" class="size-btn" title="最后一只" @click="seek(rows.length - 1)">⏭</button>
+        <button type="button" class="size-btn" title="终点" @click="seekEnd">⏭</button>
 
         <input
           class="size-progress"
@@ -142,7 +142,9 @@ function dexLabel(p: Pokemon): string {
   return `#${String(p.dexNum).padStart(4, '0')}${p.formNo ? `-${p.formNo}` : ''}`
 }
 
-const shownIndex = computed(() => Math.min(Math.max(scrubIndex.value ?? progress.value.index, 0), rows.value.length - 1))
+const shownIndex = computed(() =>
+  Math.min(Math.max(scrubIndex.value ?? progress.value.index, 0), rows.value.length - 1),
+)
 
 /** 名称、形态里带着输入的字，或者图鉴号正好是它（25 / 025 / 25-1 都行） */
 function matches(row: Row, text: string): boolean {
@@ -204,8 +206,8 @@ function onProgress(next: LineupProgress) {
 }
 
 function togglePlay() {
-  // 到了队尾：再按播放就从头检阅
-  if (progress.value.ended) lineupRef.value?.seek(0)
+  // 到了队尾：再按播放就从起点重头检阅
+  if (progress.value.ended) seekStart()
   playing.value = !playing.value
 }
 
@@ -219,6 +221,16 @@ watch(
 
 function seek(index: number) {
   lineupRef.value?.seek(index)
+}
+
+/** 路线的起点：第一只整个还在画面右边时镜头所在的头一个整米，那儿摆着一只精灵球 */
+function seekStart() {
+  lineupRef.value?.seekStart()
+}
+
+/** 路线的终点：最后一只整个出了画面之后的头一个整米，那儿摆着一只精灵球 */
+function seekEnd() {
+  lineupRef.value?.seekEnd()
 }
 
 function onScrub(e: Event) {
@@ -243,9 +255,9 @@ function onKey(e: KeyboardEvent) {
     e.preventDefault()
     lineupRef.value?.step(-1)
   } else if (e.key === 'Home') {
-    seek(0)
+    seekStart()
   } else if (e.key === 'End') {
-    seek(rows.value.length - 1)
+    seekEnd()
   }
 }
 

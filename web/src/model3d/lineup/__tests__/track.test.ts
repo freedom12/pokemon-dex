@@ -181,6 +181,19 @@ test('终点：最后一只整个出了默认画面之后的头一个整米', ()
   near(giant.heightAt(giant.end - 0.01), DEFAULT_HEIGHT)
 })
 
+test('队伍两头：镜头停在这一批的画面和前后位置上，起点、终点上的精灵球就在镜头正前方', () => {
+  const base = GIGANTAMAX_HEIGHT
+  // 一只特别高的：外面还是这一批的标准，走进它前面那段空地才退到它要的高度
+  const track = new Track([band(-30, -10, base * 2, 8, base)], ASPECT, 1, 60)
+  near(track.heightAt(-200), base)
+  near(track.pushAt(-200), 8)
+  near(track.heightAt(-30), base * 2)
+  near(track.pushAt(-30), 8)
+  // 队伍后面：又回到这一批的标准
+  near(track.heightAt(200), base)
+  near(track.pushAt(200), 8)
+})
+
 test('两只之间留的空地：和两只的相机差成正比，和绝对大小无关', () => {
   const twice = { height: 2 * DEFAULT_HEIGHT, push: 0 }
   // 一样大的紧挨着

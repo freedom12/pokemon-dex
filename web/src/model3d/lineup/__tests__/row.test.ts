@@ -45,29 +45,27 @@ function rowOf(centres: (number | null | 'failed')[], anchor = 0, unbuilt: numbe
 
 test('正对着的那一只：中间在镜头左边（或正上）的里面最靠右的那一只，不多算一只', () => {
   const row = rowOf([-2, 0, 2, 5, 16], 2)
-  assert.equal(row.facing(2.014, 2, false), 2)
-  assert.equal(row.facing(1.9, 3, false), 1)
-  assert.equal(row.facing(5, 3, false), 3)
-  assert.equal(row.facing(4.9, 4, false), 2)
-  assert.equal(row.facing(100, 2, false), 4)
-  // 镜头在走向跳转的目标：对着的是目标，不算它左边那一只
-  assert.equal(row.facing(-5, 2, true), 2)
+  assert.equal(row.facing(2.014, 2), 2)
+  assert.equal(row.facing(1.9, 3), 1)
+  assert.equal(row.facing(5, 3), 3)
+  assert.equal(row.facing(4.9, 4), 2)
+  assert.equal(row.facing(100, 2), 4)
   // 从目标滑回去了：序号跟着镜头走
-  assert.equal(row.facing(0.5, 2, false), 1)
-  assert.equal(row.facing(-9, 2, false), 0)
+  assert.equal(row.facing(0.5, 2), 1)
+  assert.equal(row.facing(-9, 2), 0)
 })
 
 test('正对着的那一只：没排好的那一只挡着，序号不越过去', () => {
-  assert.equal(rowOf([0, 2, null, 8, 10], 0).facing(9, 0, false), 1)
-  assert.equal(rowOf([0, 2, null, 8, 10], 0).facing(-3, 0, true), 0)
+  assert.equal(rowOf([0, 2, null, 8, 10], 0).facing(9, 0), 1)
+  assert.equal(rowOf([0, 2, null, 8, 10], 0).facing(-3, 0), 0)
 })
 
 test('正对着的那一只：构建失败的是块空地，不对准它；走过去了序号接着往下数', () => {
   // 空地在这儿：还是对着它前头那一只
-  assert.equal(rowOf([0, 2, 'failed', 8, 10], 0).facing(3, 1, false), 1)
-  assert.equal(rowOf([0, 2, 'failed', 8, 10], 0).facing(3, 2, false), 1)
+  assert.equal(rowOf([0, 2, 'failed', 8, 10], 0).facing(3, 1), 1)
+  assert.equal(rowOf([0, 2, 'failed', 8, 10], 0).facing(3, 2), 1)
   // 过了空地：下一只
-  assert.equal(rowOf([0, 2, 'failed', 8, 10], 0).facing(9, 1, false), 3)
+  assert.equal(rowOf([0, 2, 'failed', 8, 10], 0).facing(9, 1), 3)
 })
 
 test('上一只 / 下一只：失败的跳过去，没排好的后面不能去', () => {
@@ -81,29 +79,27 @@ test('上一只 / 下一只：失败的跳过去，没排好的后面不能去',
 test('停线：排好的那一段的尽头，到了队尾是终点；线在镜头后面时镜头不倒退', () => {
   const row = rowOf([0, 2, 8, null, 12], 0)
   // 最后排好的 (8) 不是最后一只：画面的右缘不超出它
-  assert.equal(row.limit(0, 16, null, 0), 9 - 8)
-  assert.equal(row.limit(0, 16, 0.5, 0), 0.5)
-  assert.equal(row.limit(5, 16, null, 2), 5)
+  assert.equal(row.limit(0, 16, 0), 9 - 8)
+  assert.equal(row.limit(5, 16, 2), 5)
   // 队尾：后面那两只都构建失败了，等于没有；终点还没算出来，先按最后一只的中间算
   const last = rowOf([0, 2, 8, 'failed', 'failed'], 0)
-  assert.equal(last.limit(0, 16, null, 0), 8)
+  assert.equal(last.limit(0, 16, 0), 8)
   last.end = 17
-  assert.equal(last.limit(0, 16, null, 0), 17)
-  assert.equal(last.limit(0, 16, 12, 0), 12)
+  assert.equal(last.limit(0, 16, 0), 17)
   // 一只都没排好：就地等着
-  assert.equal(rowOf([null, 2, 8], 0).limit(3, 16, null, 0), 3)
+  assert.equal(rowOf([null, 2, 8], 0).limit(3, 16, 0), 3)
 })
 
 test('停线：位置知道、模型还没构建出来的那一只，画面的右缘不越过它', () => {
   const row = rowOf([0, 2, 8, 10, 12], 0, [3])
   // 第 3 只 (10) 的左边在 9：画面的右缘最多到 9
-  assert.equal(row.limit(0, 16, null, 0), 9 - 8)
-  assert.equal(row.limit(0, 16, null, 1), 9 - 8)
+  assert.equal(row.limit(0, 16, 0), 9 - 8)
+  assert.equal(row.limit(0, 16, 1), 9 - 8)
   // 镜头已经在它左边那条线的右边：不倒退
-  assert.equal(row.limit(1.5, 16, null, 0), 1.5)
+  assert.equal(row.limit(1.5, 16, 0), 1.5)
   // 它失败了就是块空地，不用等：一直走到队尾
   row.at(3)!.failed = true
-  assert.equal(row.limit(0, 16, null, 0), 12)
+  assert.equal(row.limit(0, 16, 0), 12)
 })
 
 const box = (min: [number, number, number], max: [number, number, number]): ModelExtent => ({ min, max })
@@ -132,12 +128,12 @@ test('有构建阶段量的包围盒：队伍一交进来就整条排开，不�
   row.reset(0)
   assert.deepEqual(centres(row), [0, 2, 4, 6, 8])
   // 都构建出来之前镜头不越过去
-  assert.equal(row.limit(-9, 16, null, 0), -0.5 - 8)
+  assert.equal(row.limit(-9, 16, 0), -0.5 - 8)
   row.at(0)!.shown = {} as Shown
-  assert.equal(row.limit(-9, 16, null, 0), 1.5 - 8)
+  assert.equal(row.limit(-9, 16, 0), 1.5 - 8)
   row.at(1)!.shown = {} as Shown
   row.at(2)!.shown = {} as Shown
-  assert.equal(row.limit(-9, 16, null, 0), 5.5 - 8)
+  assert.equal(row.limit(-9, 16, 0), 5.5 - 8)
 })
 
 test('没量的那一只挡着：它后面的即使量过也先不排', () => {
@@ -149,7 +145,7 @@ test('没量的那一只挡着：它后面的即使量过也先不排', () => {
   // 目标自己没量：什么都排不了，等它构建出来
   row.reset(2)
   assert.equal(row['placed'], null)
-  assert.equal(row.limit(3, 16, null, 2), 3)
+  assert.equal(row.limit(3, 16, 2), 3)
 })
 
 test('超极巨化的放大十倍了再排；画面按十倍的标准，排好的都铺进轨道', () => {

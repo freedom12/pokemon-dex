@@ -21,8 +21,6 @@ import { LineupScene, type LineupEntry, type LineupProgress } from '../model3d'
  */
 const props = defineProps<{
   entries: LineupEntry[]
-  /** 队伍排好后镜头先对准第几只 */
-  start?: number
   playing: boolean
   speed: number
 }>()
@@ -50,14 +48,14 @@ onMounted(() => {
   scene.setPlaying(props.playing)
   scene.setSpeed(props.speed)
   scene.onProgress((progress) => emit('progress', progress))
-  scene.setEntries(props.entries, props.start ?? 0)
+  scene.setEntries(props.entries)
 })
 
 // 已经画上之后才拿到队伍（比如换了语言）
 watch(
   () => props.entries,
   (entries) => {
-    if (sceneRef.value && entries.length) sceneRef.value.setEntries(entries, props.start ?? 0)
+    if (sceneRef.value && entries.length) sceneRef.value.setEntries(entries)
   },
 )
 
@@ -80,11 +78,19 @@ function seek(index: number) {
   sceneRef.value?.seek(index)
 }
 
+function seekStart() {
+  sceneRef.value?.seekStart()
+}
+
+function seekEnd() {
+  sceneRef.value?.seekEnd()
+}
+
 function step(direction: 1 | -1) {
   sceneRef.value?.step(direction)
 }
 
-defineExpose({ seek, step })
+defineExpose({ seek, seekStart, seekEnd, step })
 </script>
 
 <style scoped>

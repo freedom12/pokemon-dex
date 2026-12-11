@@ -191,11 +191,6 @@ export class Row {
     return this.stops[index]
   }
 
-  /** 跳转时对准的那一只的序号 */
-  get origin(): number {
-    return this.anchor
-  }
-
   /** 最后一只没失败的在队伍里的序号 */
   get last(): number {
     let i = this.stops.length - 1
@@ -266,10 +261,9 @@ export class Row {
 
   /**
    * 镜头最多走到哪儿（队伍坐标）：画面的右缘不越过排好的那一段，也不越过还没构建出来的那一只（从正对着的那一只
-   * `from` 往前看）；到了队尾就停在路线的终点。`haltAt` 是另外要停下的地方（暂停时跳转过来的目标）。
-   * 线落在镜头后面时镜头不倒退，就地等着
+   * `from` 往前看）；到了队尾就停在路线的终点。线落在镜头后面时镜头不倒退，就地等着
    */
-  limit(x: number, frameWidth: number, haltAt: number | null, from: number): number {
+  limit(x: number, frameWidth: number, from: number): number {
     const last = this.placed?.last ?? -1
     const stop = this.stops[last]
     if (!stop?.slot) return x
@@ -283,7 +277,6 @@ export class Row {
       line = Math.min(line, next.slot.left - frameWidth / 2)
       break
     }
-    if (haltAt !== null) line = Math.min(line, haltAt)
     return Math.max(line, x)
   }
 
@@ -299,13 +292,8 @@ export class Row {
     return -1
   }
 
-  /**
-   * 镜头正对着的那一只的序号：中间在镜头左边（或正上）的排好了的里面最靠右的那一只。`arriving` 是镜头还在从
-   * 左边走向跳转的目标：这时候对着的是目标，不算它左边那一只
-   */
-  facing(x: number, from: number, arriving: boolean): number {
-    // 按位置猜的话，从目标往回滑一步序号就跟不上了
-    if (arriving && from === this.anchor && this.stops[this.anchor]?.slot) return from
+  /** 镜头正对着的那一只的序号：中间在镜头左边（或正上）的排好了的里面最靠右的那一只 */
+  facing(x: number, from: number): number {
     let i = from
     for (;;) {
       const cur = this.stops[i]
@@ -387,7 +375,8 @@ export class Row {
   }
 
   /**
-   * 每一帧：模型还没构建出来的那几只，位置上先由一只精灵球站着；路线的起点、终点上也各有一只。画面外的收起来
+   * 每一帧：模型还没构建出来的那几只，位置上先由一只精灵球站着；路线的起点、终点上也各有一只。画面外的收起来。
+   * 球按画面高度放大（和地上的名牌一样在画面里始终那么大），退远到超极巨化那一批也还看得见
    */
   standIns(index: number, x: number, frameWidth: number): void {
     if (!this.ball) {
@@ -396,6 +385,7 @@ export class Row {
     }
     const from = x - frameWidth / 2 - 0.5
     const till = x + frameWidth / 2 + 0.5
+    const scale = frameWidth / this.aspect / DEFAULT_HEIGHT
     /** 站在哪儿：队伍坐标，和朝着镜头挪多少 */
     const spots: [number, number][] = []
     // 路线两头的精灵球站在这一批的前后位置上
@@ -418,8 +408,9 @@ export class Row {
       if (!this.balls[n] && this.balls.length < MAX_BALLS) this.balls.push(this.mountBall(this.ball))
       const ball = this.balls[n]
       if (!ball) break
-      // 包围盒的最低点落在地面上
+      // 包围盒的最低点落在地面上；放大到和画面成比例
       ball.root.position.set(at - this.shift, -this.ball.idle.min[1], push)
+      ball.root.scale.setScalar(scale)
       ball.root.visible = true
       // 骨骼矩阵是连着摆好的位置一起算的：换了地方就得再走一帧，不然球留在原点上
       ball.root.updateMatrixWorld(true)

@@ -115,23 +115,23 @@ function buildSpans(bands: Band[], aspect: number): { spans: Span[]; lastChange:
   }
   const first = bands[0]
   const last = bands[bands.length - 1]
-  // 队伍两头的标准画面跟着挨着的那一只走：它那一批的画面高，镜头就在那儿等着
-  const lead = roomBetween({ height: first.base, push: 0 }, first, aspect)
-  const trail = roomBetween({ height: last.base, push: 0 }, last, aspect)
+  // 队伍外头的画面和前后位置跟着挨着的那一只走：它那一批的画面多高、站在哪儿，镜头就在那儿等着
+  const lead = roomBetween({ height: first.base, push: first.push }, first, aspect)
+  const trail = roomBetween({ height: last.base, push: last.push }, last, aspect)
   // 一路铺过去：点上是画面高度和让路，点与点之间是缓动的
-  const path: Point[] = [{ x: first.left - lead - margin(aspect), h: first.base, p: 0 }]
+  const path: Point[] = [{ x: first.left - lead - margin(aspect), h: first.base, p: first.push }]
   const hold = (x: number, h: number, p: number): void => {
     path.push({ x, h, p })
   }
-  hold(first.left - lead, first.base, 0)
+  hold(first.left - lead, first.base, first.push)
   for (const band of bands) {
     hold(band.left, band.height, band.push)
     hold(band.right, band.height, band.push)
   }
   // 队伍外面照旧铺一段：镜头走到路线两头时也问得出高度和速度
   const tailX = last.right + trail
-  hold(tailX, last.base, 0)
-  hold(tailX + margin(aspect), last.base, 0)
+  hold(tailX, last.base, last.push)
+  hold(tailX + margin(aspect), last.base, last.push)
   const spans: Span[] = []
   let lastChange: number | null = null
   for (let i = 1; i < path.length; i++) {
@@ -148,7 +148,7 @@ function buildSpans(bands: Band[], aspect: number): { spans: Span[]; lastChange:
     }
     spans.push({ x0: a.x, x1: b.x, h0: a.h, h1: b.h, p0: a.p, p1: b.p, at: 0 })
     // 回到队伍外头的标准画面：之后就不用再推拉了
-    if (b.h === last.base && b.p === 0) lastChange = b.x
+    if (b.h === last.base && b.p === last.push) lastChange = b.x
   }
   return { spans, lastChange }
 }
