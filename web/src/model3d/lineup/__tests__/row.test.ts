@@ -1,11 +1,12 @@
 // 队伍里“谁站在哪儿”几个查询的单测：不挂模型，直接写位置
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { type ModelBounds, type ModelExtent } from '../bounds'
+import type { ModelBounds } from '../bounds'
+import type { ModelExtent } from '../modelSource'
 import { Row, type RowOptions, type Shown } from '../row'
-import { DEFAULT_HEIGHT, frameEdge, GIGANTAMAX_HEIGHT } from '../track'
+import { DEFAULT_HEIGHT, frameEdge, GIGANTAMAX_HEIGHT } from '../frame'
 
-const STOP = { centre: 0, left: 0, right: 0, gap: 0, height: DEFAULT_HEIGHT, push: 0, base: DEFAULT_HEIGHT }
+const STOP = { centre: 0, left: 0, right: 0, gap: 0 }
 
 /** 后台线程的替身：精灵球的请求一直不回来 */
 const source = { cancelAll() {}, load: () => new Promise<never>(() => {}) }
@@ -79,27 +80,26 @@ test('上一只 / 下一只：失败的跳过去，没排好的后面不能去',
 test('停线：排好的那一段的尽头，到了队尾是终点；线在镜头后面时镜头不倒退', () => {
   const row = rowOf([0, 2, 8, null, 12], 0)
   // 最后排好的 (8) 不是最后一只：画面的右缘不超出它
-  assert.equal(row.limit(0, 16, 0), 9 - 8)
-  assert.equal(row.limit(5, 16, 2), 5)
+  assert.equal(row.limit(0, 16, 0, null), 9 - 8)
+  assert.equal(row.limit(5, 16, 2, null), 5)
   // 队尾：后面那两只都构建失败了，等于没有；终点还没算出来，先按最后一只的中间算
   const last = rowOf([0, 2, 8, 'failed', 'failed'], 0)
-  assert.equal(last.limit(0, 16, 0), 8)
-  last.end = 17
-  assert.equal(last.limit(0, 16, 0), 17)
+  assert.equal(last.limit(0, 16, 0, null), 8)
+  assert.equal(last.limit(0, 16, 0, 17), 17)
   // 一只都没排好：就地等着
-  assert.equal(rowOf([null, 2, 8], 0).limit(3, 16, 0), 3)
+  assert.equal(rowOf([null, 2, 8], 0).limit(3, 16, 0, null), 3)
 })
 
 test('停线：位置知道、模型还没构建出来的那一只，画面的右缘不越过它', () => {
   const row = rowOf([0, 2, 8, 10, 12], 0, [3])
   // 第 3 只 (10) 的左边在 9：画面的右缘最多到 9
-  assert.equal(row.limit(0, 16, 0), 9 - 8)
-  assert.equal(row.limit(0, 16, 1), 9 - 8)
+  assert.equal(row.limit(0, 16, 0, null), 9 - 8)
+  assert.equal(row.limit(0, 16, 1, null), 9 - 8)
   // 镜头已经在它左边那条线的右边：不倒退
-  assert.equal(row.limit(1.5, 16, 0), 1.5)
+  assert.equal(row.limit(1.5, 16, 0, null), 1.5)
   // 它失败了就是块空地，不用等：一直走到队尾
   row.at(3)!.failed = true
-  assert.equal(row.limit(0, 16, 0), 12)
+  assert.equal(row.limit(0, 16, 0, 12), 12)
 })
 
 const box = (min: [number, number, number], max: [number, number, number]): ModelExtent => ({ min, max })
@@ -128,12 +128,12 @@ test('有构建阶段量的包围盒：队伍一交进来就整条排开，不�
   row.reset(0)
   assert.deepEqual(centres(row), [0, 2, 4, 6, 8])
   // 都构建出来之前镜头不越过去
-  assert.equal(row.limit(-9, 16, 0), -0.5 - 8)
+  assert.equal(row.limit(-9, 16, 0, null), -0.5 - 8)
   row.at(0)!.shown = {} as Shown
-  assert.equal(row.limit(-9, 16, 0), 1.5 - 8)
+  assert.equal(row.limit(-9, 16, 0, null), 1.5 - 8)
   row.at(1)!.shown = {} as Shown
   row.at(2)!.shown = {} as Shown
-  assert.equal(row.limit(-9, 16, 0), 5.5 - 8)
+  assert.equal(row.limit(-9, 16, 0, null), 5.5 - 8)
 })
 
 test('没量的那一只挡着：它后面的即使量过也先不排', () => {
@@ -145,7 +145,7 @@ test('没量的那一只挡着：它后面的即使量过也先不排', () => {
   // 目标自己没量：什么都排不了，等它构建出来
   row.reset(2)
   assert.equal(row['placed'], null)
-  assert.equal(row.limit(3, 16, 2), 3)
+  assert.equal(row.limit(3, 16, 2, null), 3)
 })
 
 test('超极巨化的放大十倍了再排；画面按十倍的标准，排好的都铺进轨道', () => {

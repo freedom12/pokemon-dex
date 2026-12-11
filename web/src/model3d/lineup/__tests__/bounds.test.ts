@@ -18,11 +18,8 @@ test('写进文件再读出来还是那两个范围，精确到毫米；没有�
 test('排队伍用的范围：待机和吼叫并起来；给了倍数的，整个放大那么多倍', () => {
   const whole = unionExtent(idle as never, roar as never)
   assert.deepEqual(whole, { min: [-1.336, -0.007, -1.565], max: [1.346, 1.736, 1.442] })
-  const plain = scaleExtent(idle as never, null)
-  assert.equal(plain.scale, 1)
-  assert.deepEqual(plain.extent, idle)
+  assert.deepEqual(scaleExtent(idle as never, null), idle)
   // 最长的一条边是 z 上的 3.007 米，放大十倍成了 30.07 米
-  const { extent, scale } = scaleExtent(idle as never, roar as never, 10)
-  assert.equal(scale, 10)
+  const extent = scaleExtent(idle as never, roar as never, 10)
   assert.ok(Math.abs(Math.max(...extent.max.map((v, i) => v - extent.min[i])) - 10 * (1.442 + 1.565)) < 1e-9)
 })

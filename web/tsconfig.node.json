@@ -1,14 +1,16 @@
 {
-  "include": ["vite.config.ts", "scripts/**/*", "src/constants/zukanDescGames.ts"],
+  "include": ["env.d.ts", "vite.config.ts", "scripts/**/*", "src/model3d/**/*.ts", "src/constants/zukanDescGames.ts"],
   "compilerOptions": {
     "composite": true,
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
     "target": "ES2022",
-    "lib": ["ES2023"],
+    "lib": ["ES2023", "DOM"],
+    "types": ["node"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "resolveJsonModule": true,
     "strict": false,
+    "skipLibCheck": true,
     "noEmit": true
   }
 }

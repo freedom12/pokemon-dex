@@ -7,13 +7,12 @@ import {
   centreBeside,
   DEFAULT_HEIGHT,
   frameEdge,
-  FRAME_SECONDS,
   GIGANTAMAX_HEIGHT,
   type ModelFrame,
   modelFrame,
   roomBetween,
-  Track,
-} from '../track'
+} from '../frame'
+import { FRAME_SECONDS, Track } from '../track'
 
 const ASPECT = 2.46
 const cruise = (height: number) => (height * ASPECT) / FRAME_SECONDS

@@ -28,7 +28,7 @@ async function build(request: { id: number; name: string; baseUrl?: string }): P
     if (!entry) throw new Error(`Model "${request.name}" was not found in remote catalog`)
     const lib = await loadSharedShaderLib(request.baseUrl)
     const built = await buildModel(entry, getBundlesBaseUrl(request.baseUrl), lib, abort.signal)
-    const data: LineupModelData = measureModel(request.name, built)
+    const data: LineupModelData = measureModel(built)
     self.postMessage({ id: request.id, data } satisfies BuildReply, { transfer: transferables(built) })
   } catch (err) {
     // 放弃的也回一声：主线程等到回复才把线程空出来派下一个

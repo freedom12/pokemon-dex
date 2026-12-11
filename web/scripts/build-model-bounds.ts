@@ -68,7 +68,7 @@ for (const [i, name] of names.entries()) {
   try {
     const entry = byName.get(name)
     if (!entry) throw new Error('catalog.json 里没有这个模型')
-    const { idle, roar } = measureModel(name, await buildModel(entry, bundles, lib))
+    const { idle, roar } = measureModel(await buildModel(entry, bundles, lib))
     fresh[name] = encodeBounds({ idle, roar: roar?.extent ?? null })
   } catch (err) {
     failed.push(`${name}: ${err instanceof Error ? err.message : String(err)}`)

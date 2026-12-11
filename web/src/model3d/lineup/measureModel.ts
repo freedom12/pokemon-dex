@@ -20,7 +20,7 @@ const SPECIAL_STATE = 'ba21_tokusyu01'
  * 它的包围盒不量（排位置只看待机的就够了）。着色器把原点以下切掉的那一些（MT/GroundEffect1st），切掉的部分
  * 看不见，不算在里面
  */
-export function measureModel(name: string, built: BuiltModel): LineupModelData {
+export function measureModel(built: BuiltModel): LineupModelData {
   const { anim } = createPoseRig(built)
   const defaultClip = anim.getDefaultClipIndex()
   const base = anim.model.layers.find((layer) => layer.index === 0)
@@ -29,7 +29,6 @@ export function measureModel(name: string, built: BuiltModel): LineupModelData {
   const special = roar >= 0 ? -1 : pick(SPECIAL_STATE)
   const cut = anim.model.materials.some((m) => m.shaderName === GROUND_CUT_SHADER)
   return {
-    name,
     built,
     idle: extentOf(clipExtent(anim, defaultClip), cut),
     roar:
@@ -38,7 +37,6 @@ export function measureModel(name: string, built: BuiltModel): LineupModelData {
         : special >= 0
           ? { clip: special, extent: null }
           : null,
-    defaultClip,
   }
 }
 

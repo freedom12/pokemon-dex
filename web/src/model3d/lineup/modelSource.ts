@@ -13,7 +13,6 @@ export interface ModelExtent {
 
 /** 大小对比用到的一个模型：构建好的数据，和待机、吼叫两个动作全程的包围盒 */
 export interface LineupModelData {
-  name: string
   built: BuiltModel
   /** 默认动作（待机）全程的包围盒 */
   idle: ModelExtent
@@ -22,7 +21,6 @@ export interface LineupModelData {
    * （extent 为 null）；两个都没有时为 null
    */
   roar: { clip: number; extent: ModelExtent | null } | null
-  defaultClip: number
 }
 
 /** 主线程交给后台线程的消息：构建一个模型，或放弃一次构建 */
@@ -59,9 +57,9 @@ export class ModelSource {
   private nextId = 1
   private disposed = false
 
-  constructor(baseUrl?: string, count = workerCount()) {
+  constructor(baseUrl?: string) {
     this.baseUrl = baseUrl
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < workerCount(); i++) {
       const worker = new Worker(new URL('./buildWorker.ts', import.meta.url), { type: 'module' })
       const slot: WorkerSlot = { worker, job: null }
       worker.addEventListener('message', (e: MessageEvent<BuildReply>) => this.onReply(slot, e.data))
@@ -89,8 +87,12 @@ export class ModelSource {
     return job.promise
   }
 
+  cancelAll(): void {
+    for (const name of [...this.jobs.keys()]) this.cancel(name)
+  }
+
   /** 不再需要这个模型：排队的撤下，正在构建的放弃，等它的 Promise 以 null 结束 */
-  cancel(name: string): void {
+  private cancel(name: string): void {
     const job = this.jobs.get(name)
     if (!job) return
     this.jobs.delete(name)
@@ -98,10 +100,6 @@ export class ModelSource {
     if (queued >= 0) this.queue.splice(queued, 1)
     else this.workers.find((slot) => slot.job === job)?.worker.postMessage({ id: job.id, abort: true })
     job.resolve(null)
-  }
-
-  cancelAll(): void {
-    for (const name of [...this.jobs.keys()]) this.cancel(name)
   }
 
   /** 调整还在排队的顺序：`first` 里的模型名排到最前，按给出的先后 */

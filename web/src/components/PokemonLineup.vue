@@ -16,7 +16,7 @@ import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { LineupScene, type LineupEntry, type LineupProgress } from '../model3d'
 
 /**
- * 大小对比的画面：宝可梦排成一排，镜头从左往右匀速检阅过去（model3d/lineup）。这里只管画布和出错时的提示，
+ * 大小对比的画面：宝可梦排成一排，镜头从左往右检阅过去（model3d/lineup）。这里只管画布和出错时的提示，
  * 播放、进度、名字这些都在页面上。
  */
 const props = defineProps<{
@@ -33,7 +33,7 @@ const emit = defineEmits<{
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const error = ref('')
 
-/** 画面背后的场景；开发时在页面的 setupState 里读得到 */
+/** 画面背后的场景；外面只能通过 defineExpose 的那几个方法操作它 */
 const sceneRef = shallowRef<LineupScene | null>(null)
 
 onMounted(() => {

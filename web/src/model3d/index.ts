@@ -12,3 +12,4 @@ export { compareTransparent, ModelEnvironment, type MountedModel, mountModel } f
 export { ModelViewerEngine } from './renderer/modelViewerEngine'
 export { DEFAULT_ENHANCED_RENDER_SETTINGS, EnhancedRender, type EnhancedRenderSettings } from './enhance/enhancedRender'
 export { LineupScene, type LineupEntry, type LineupProgress } from './lineup/lineupScene'
+export { decodeBounds, type ModelBounds } from './lineup/bounds'

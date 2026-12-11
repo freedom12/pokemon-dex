@@ -8,7 +8,8 @@
 //
 // 画面高度和让路是轨道按位置给的：推拉的缓动在轨道那边就算好了，这里不用再追一遍。
 
-import { ACCEL, DEFAULT_HEIGHT, type Track } from './track'
+import { DEFAULT_HEIGHT } from './frame'
+import { ACCEL, type Track } from './track'
 
 /** 加减速按眼前较快的那个速度的这么多倍算：快的时候约三分之二秒换到另一个速度 */
 const SHIFT = 1.5
@@ -42,7 +43,10 @@ export class Dolly {
     this.push = track.pushAt(x)
   }
 
-  /** 上一只 / 下一只：滑到 `to`，起滑时接着当时的速度。`frameWidth` 是现在的画面宽，滑过一个画面宽用 1.2 秒 */
+  /**
+   * 上一只 / 下一只：滑到 `to`，起滑时接着当时的速度。`frameWidth` 是现在的画面宽：滑过一个画面宽用 1.8 秒，
+   * 起手 0.6 秒、最长 2.4 秒
+   */
   glideTo(to: number, frameWidth: number): void {
     const from = this.x
     this.glide = {

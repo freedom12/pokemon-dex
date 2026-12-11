@@ -23,7 +23,8 @@ import { Dolly } from './dolly'
 import { FloorLabel } from './floorLabel'
 import { COVE_RADIUS, GridRoom, ROOM_COLOURS } from './gridRoom'
 import { ModelSource } from './modelSource'
-import { type LineupEntry, Row, type Stop } from './row'
+import { RoarClock } from './roarClock'
+import { type LineupEntry, Row } from './row'
 import { Track } from './track'
 
 export type { LineupEntry }
@@ -31,8 +32,6 @@ export type { LineupEntry }
 export interface LineupProgress {
   /** 镜头正对着的那一只在队伍里的序号 */
   index: number
-  /** 画面中心在它的包围盒里的那一只；两只之间的空地上是刚过去的那一只 */
-  entered: number
   /** 镜头到了路线的终点：最后一只已经整个出了画面，正对着终点上的精灵球 */
   ended: boolean
 }
@@ -52,9 +51,6 @@ const FLOOR_DEPTH = WALL_DISTANCE - COVE_RADIUS - 0.1
 const BELOW_FLOOR = 0.12
 /** 镜头离队伍坐标的原点超过这么远，就把原点挪过来 */
 const REBASE_AT = 200
-/** 换进吼叫、换回待机各用多久 */
-const ROAR_IN = 0.18
-const ROAR_OUT = 0.25
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
 
@@ -80,9 +76,7 @@ export class LineupScene {
   private dirty = false
   /** 镜头正对着的那一只 */
   private index = 0
-  /** 滑过去之后正对着它、等它吼叫的那一只；-1 是没有 */
-  private hail = -1
-  private readonly roaring = new Set<Stop>()
+  private readonly roars = new RoarClock()
   private playing = true
   private speed = 1
 
@@ -181,10 +175,11 @@ export class LineupScene {
     const slot = this.row.at(index)?.slot
     const fallback = slot?.centre ?? 0
     const x =
-      target === 'start' ? (this.row.start ?? fallback) : target === 'end' ? (this.row.end ?? fallback) : fallback
-    this.hail = target === 'centre' ? index : -1
+      target === 'start' ? (this.row.start ?? fallback) : target === 'end' ? (this.track.end ?? fallback) : fallback
+    if (target === 'centre') this.roars.hailAt(index)
+    else this.roars.clearHail()
     this.dolly.placeAt(x, this.track)
-    this.row.cover(index, x, this.frameWidth)
+    this.row.cover(index, x, this.dolly.height)
     this.row.prioritize(index)
     this.notify()
   }
@@ -203,12 +198,8 @@ export class LineupScene {
     const to = this.row.neighbour(this.index, direction)
     const target = this.row.at(to)?.slot?.centre
     if (target === undefined) return
-    this.hail = to
+    this.roars.hailAt(to)
     this.dolly.glideTo(target, this.frameWidth)
-  }
-
-  get progress(): LineupProgress {
-    return { index: this.index, entered: this.entered, ended: this.ended }
   }
 
   /**
@@ -241,7 +232,6 @@ export class LineupScene {
     this.row.dispose()
     this.floorLabel.dispose()
     this.progressListeners.clear()
-    this.roaring.clear()
     this.room.dispose()
     this.environment.dispose()
     this.renderer.dispose()
@@ -259,10 +249,10 @@ export class LineupScene {
     this.dolly.advance(dt, this.track, this.halt(), this.playing)
     const x = this.dolly.x
     if (Math.abs(x - this.row.shift) >= REBASE_AT) this.rebase()
-    this.row.cover(this.index, x, this.frameWidth)
-    this.row.sweep(x, this.frameWidth)
-    this.row.standIns(this.index, x, this.frameWidth)
-    this.salute()
+    this.row.cover(this.index, x, this.dolly.height)
+    this.row.sweep(x, this.dolly.height)
+    this.row.standIns(this.index, x, this.dolly.height, this.track.end)
+    this.roars.update(this.row, this.track, this.dolly)
     const facing = this.row.facing(x, this.index)
     if (facing !== this.index) {
       this.index = facing
@@ -283,21 +273,21 @@ export class LineupScene {
 
   /** 镜头到了路线的终点（停线是渐近的，差一微米以内就算到了） */
   private get ended(): boolean {
-    return this.row.end !== null && this.dolly.x >= this.row.end - 1e-6
+    const end = this.track.end
+    return end !== null && this.dolly.x >= end - 1e-6
   }
 
   /**
    * 镜头前面要停下的那条线（队伍坐标）：排好的那一段的尽头、还没构建出来的那一只，或者是路线的终点
    */
   private halt(): number {
-    return this.row.limit(this.dolly.x, this.frameWidth, this.index)
+    return this.row.limit(this.dolly.x, this.dolly.height, this.index, this.track.end)
   }
 
   /** 按现在的队伍重算轨道，连同路线到哪儿为止 */
   private retrack(): void {
     this.dirty = false
     this.track = new Track(this.row.bands(), this.camera.aspect, this.speed, this.row.tail)
-    this.row.end = this.track.end
   }
 
   /** 队伍坐标的原点挪到镜头附近的整米上：模型都站在整米上，挪完还站在粗线上，方格在画面里不变 */
@@ -306,63 +296,7 @@ export class LineupScene {
     this.row.position()
   }
 
-  // ─── 吼叫 ───────────────────────────────────────────────────────────────────
-
-  /** 镜头快到哪一只的中间了，它就吼叫一声；滑过去正对着的那一只等滑到了、从头吼 */
-  private salute(): void {
-    const hailed = this.hail >= 0 ? this.row.at(this.hail) : undefined
-    for (const stop of this.row.mounted) {
-      if (stop.slot && stop.shown && !stop.passed && stop !== hailed && this.due(stop)) {
-        stop.passed = true
-        this.startRoar(stop, this.lateBy(stop))
-      }
-    }
-    if (hailed?.shown && !this.dolly.gliding) {
-      hailed.passed = true
-      this.startRoar(hailed, 0)
-    }
-  }
-
-  /**
-   * 该轮到它吼了吗：镜头走得到它的中间，而且照轨道走过去，走到它的中间时吼叫正好播到一半。镜头已经过了的
-   * 不补吼
-   */
-  private due(stop: Stop): boolean {
-    const { slot, shown } = stop
-    if (!slot || !shown?.roar || slot.centre > this.dolly.reach) return false
-    const left = this.secondsTo(slot.centre)
-    return left >= 0 && left <= shown.roar.seconds / 2
-  }
-
-  /**
-   * 照镜头现在的速度走到 `to` 要多久：轨道上的时间，加上镜头现在比轨道慢的话（刚起步、刚接着走）把速度提上来
-   * 差的那一点。匀加速提到轨道的速度，比一路按轨道的速度走多出来 (差的速度)² / (3 · 轨道速度²)
-   */
-  private secondsTo(to: number): number {
-    const want = this.track.speedAt(this.dolly.x)
-    const short = Math.max(0, want - this.dolly.v)
-    return this.track.secondsBetween(this.dolly.x, to) + (short * short) / (3 * want * want)
-  }
-
-  /** 已经过了该起吼的那一点多久（模型构建出来晚了）：这么久之后才轮到它吼的，从动作里对应的那一点接着吼 */
-  private lateBy(stop: Stop): number {
-    const shown = stop.shown
-    if (!shown?.roar || !stop.slot) return 0
-    const late = shown.roar.seconds / 2 - this.secondsTo(stop.slot.centre)
-    return late > 0.05 ? Math.min(late, shown.roar.seconds / 2) : 0
-  }
-
-  /** 吼起来；`into` 大于 0 就不从动作的头儿起，从第 `into` 秒起 */
-  private startRoar(stop: Stop, into: number): void {
-    if (this.hail >= 0 && this.row.at(this.hail) === stop) this.hail = -1
-    const shown = stop.shown
-    if (!shown?.roar) return
-    const { anim } = shown.mounted
-    anim.looping = false
-    anim.playClipBlended(shown.roar.clip, ROAR_IN)
-    if (into > 0) anim.seek(into)
-    this.roaring.add(stop)
-  }
+  // ─── 画面里的模型 ───────────────────────────────────────────────────────────
 
   private animate(dt: number): void {
     const half = this.frameWidth / 2
@@ -375,19 +309,7 @@ export class LineupScene {
       const visible = stop.slot.right > x - half - 0.5 && stop.slot.left < x + half + 0.5
       const root = shown.mounted.root
       if (root.visible !== visible) root.visible = visible
-      if (visible || this.roaring.has(stop)) shown.mounted.anim.update(dt)
-    }
-    // 吼叫播完了就换回待机
-    for (const stop of this.roaring) {
-      const shown = stop.shown
-      const time = shown?.mounted.anim.getClipTime()
-      if (!shown || !time || time.time >= time.duration - 1e-3) {
-        if (shown) {
-          shown.mounted.anim.looping = true
-          shown.mounted.anim.playClipBlended(shown.defaultClip, ROAR_OUT)
-        }
-        this.roaring.delete(stop)
-      }
+      if (visible || this.roars.isRoaring(stop)) shown.mounted.anim.update(dt)
     }
   }
 
@@ -400,7 +322,8 @@ export class LineupScene {
     this.camera.position.set(this.dolly.x - this.row.shift, view * (0.5 - BELOW_FLOOR), push + view * VIEW_DISTANCE)
     this.camera.quaternion.identity()
     const z = this.camera.position.z
-    this.camera.near = clamp((z - push) * 0.03, 0.02, 1)
+    // 镜头和队伍之间那段距离只跟画面高度有关（让路把镜头和模型一起往那边挪，这一段不变）
+    this.camera.near = clamp(view * VIEW_DISTANCE * 0.03, 0.02, 1)
     this.camera.far = z + WALL_DISTANCE + 80
     this.camera.updateProjectionMatrix()
     const halfTan = Math.tan(THREE.MathUtils.degToRad(FOV / 2))
@@ -426,11 +349,9 @@ export class LineupScene {
   }
 
   private notify(): void {
-    const progress = this.progress
+    const progress: LineupProgress = { index: this.index, ended: this.ended }
     const last = this.lastProgress
-    if (last && last.index === progress.index && last.entered === progress.entered && last.ended === progress.ended) {
-      return
-    }
+    if (last && last.index === progress.index && last.ended === progress.ended) return
     this.lastProgress = progress
     for (const fn of this.progressListeners) fn(progress)
   }

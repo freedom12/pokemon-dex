@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Dolly } from '../dolly'
-import { type Band, DEFAULT_HEIGHT, frameEdge, FRAME_SECONDS, Track } from '../track'
+import { type Band, DEFAULT_HEIGHT, frameEdge } from '../frame'
+import { FRAME_SECONDS, Track } from '../track'
 
 const ASPECT = 2.46
 const DT = 1 / 60

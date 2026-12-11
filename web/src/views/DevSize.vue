@@ -94,12 +94,11 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { getModelBounds, getPokemon } from '../data'
-import { decodeBounds } from '../model3d/lineup/bounds'
-import type { LineupEntry, LineupProgress } from '../model3d'
+import { decodeBounds, type LineupEntry, type LineupProgress } from '../model3d'
 import type { Pokemon } from '../types'
 
 /**
- * 开发用页面：宝可梦按真实大小排成一排，镜头从左往右匀速检阅过去，每只到画面正中时吼叫一声。画面、加载和
+ * 开发用页面：宝可梦按真实大小排成一排，镜头从左往右检阅过去，每只到画面正中时吼叫一声。画面、加载和
  * 运镜都在 PokemonLineup 和 model3d/lineup 里，这里是队伍的数据和播放控制。
  */
 
@@ -133,7 +132,7 @@ const active = ref(0)
 const hitsRef = ref<HTMLElement | null>(null)
 const playing = ref(true)
 const speed = ref(1)
-const progress = shallowRef<LineupProgress>({ index: 0, entered: 0, ended: false })
+const progress = shallowRef<LineupProgress>({ index: 0, ended: false })
 /** 拖动进度条时先只移动滑块，松手才跳过去 */
 const scrubIndex = ref<number | null>(null)
 const lineupRef = ref<InstanceType<typeof PokemonLineup> | null>(null)

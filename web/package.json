@@ -14,8 +14,8 @@
     "dev": "vite",
     "bounds": "tsx scripts/build-model-bounds.ts",
     "test": "tsx --test \"src/model3d/lineup/__tests__/*.test.ts\"",
-    "typecheck": "vue-tsc --noEmit",
-    "build": "tsx scripts/build-data.ts && vue-tsc --noEmit && vite build",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.app.json && vue-tsc --noEmit -p tsconfig.node.json",
+    "build": "tsx scripts/build-data.ts && pnpm typecheck && vite build",
     "preview": "vite preview",
     "lint": "eslint . --fix",
     "format": "prettier --write src/"

@@ -44,18 +44,11 @@ export function unionExtent(a: ModelExtent, b: ModelExtent | null): ModelExtent 
 }
 
 /** 排队伍、量它用的范围：待机和吼叫两个并起来，再整个放大 `scale` 倍 */
-export function scaleExtent(
-  idle: ModelExtent,
-  roar: ModelExtent | null,
-  scale = 1,
-): { extent: ModelExtent; scale: number } {
+export function scaleExtent(idle: ModelExtent, roar: ModelExtent | null, scale = 1): ModelExtent {
   const whole = unionExtent(idle, roar)
-  if (scale === 1) return { extent: whole, scale }
+  if (scale === 1) return whole
   return {
-    extent: {
-      min: whole.min.map((v) => v * scale) as ModelExtent['min'],
-      max: whole.max.map((v) => v * scale) as ModelExtent['max'],
-    },
-    scale,
+    min: whole.min.map((v) => v * scale) as ModelExtent['min'],
+    max: whole.max.map((v) => v * scale) as ModelExtent['max'],
   }
 }

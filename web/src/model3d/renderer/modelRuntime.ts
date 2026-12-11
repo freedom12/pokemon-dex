@@ -400,6 +400,19 @@ export function disposeModel(model: MountedModel): void {
   for (const d of model.disposables) d.dispose()
 }
 
+/** 贴图和着色器程序先交上去：等它进入画面时再上传会卡一下 */
+export function preload(
+  model: MountedModel,
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  camera: THREE.Camera,
+): void {
+  for (const d of model.disposables) {
+    if (d instanceof THREE.Texture) renderer.initTexture(d)
+  }
+  void renderer.compileAsync(scene, camera).catch(() => {})
+}
+
 /**
  * Puts the distances the transparent parts of a mounted model are drawn by where they stand for `camera`: the
  * game's cluster order (`RenderPriority`). A scene calls it for each of its models in its `onBeforeRender`, and

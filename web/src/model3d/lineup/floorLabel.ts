@@ -2,7 +2,7 @@
 //
 // 画面中心进到哪一只的包围盒，它前面的地上就显出它的名牌，之后跟着它一起走、一起出画。同一家族的几只挨着
 // 排，第二只起不写名字，顶上只写形态名 —— 照形态名自己的字和颜色（小一号、浅一点），不顶成名字的大字。
-// 雌性的那几只没有形态名，写「雌性的样子」。超极巨化的排在队尾，离家族远，照旧写全名。
+// 雌性的那几只把「雌性的样子」写成形态名。超极巨化的排在队尾，离家族远，照旧写全名。
 //
 // 镜头贴着地面看过去，平铺在地上的字会被压扁。所以字照常画在画布上，地上的面片顺着离镜头远近的方向拉长
 // （见 place），画面里的字才是方的。字的大小、离模型多远都按画面高度算，退远了它在画面里还是那么大。
@@ -75,7 +75,6 @@ interface Plate {
   /** 画的内容多宽、多高（还没拉长），除以当时的画面高度 */
   width: number
   height: number
-  stop: Stop | null
   opacity: number
 }
 
@@ -132,7 +131,7 @@ export class FloorLabel {
         this.draw(plate, stop, row.at(i - 1), view, camera)
       }
       plate.opacity = clamp(plate.opacity + dt / FADE_IN, 0, 1)
-      plate.mesh.visible = this.place(plate, view, row.shift, camera, this.breadth(row, i))
+      plate.mesh.visible = this.place(plate, stop, view, row.shift, camera, this.breadth(row, i))
       if (plate.mesh.visible) plate.mesh.material.opacity = plate.opacity
     }
   }
@@ -190,21 +189,28 @@ export class FloorLabel {
     // 画在模型的透明部分前头：挡在它前面的照常盖在它上面
     mesh.renderOrder = -1
     mesh.visible = false
-    return { mesh, width: 0, height: 0, stop: null, opacity: 0 }
+    return { mesh, width: 0, height: 0, opacity: 0 }
   }
 
   /** 摆到它那只的前面。放不下时（伸进模型里、压到挨着的名牌）按比例缩小 */
-  private place(plate: Plate, view: number, shift: number, camera: THREE.PerspectiveCamera, breadth: number): boolean {
-    const { stop } = plate
-    const slot = stop?.slot
-    const frame = stop?.frame
-    if (!stop || !slot || !frame) return false
+  private place(
+    plate: Plate,
+    stop: Stop,
+    view: number,
+    shift: number,
+    camera: THREE.PerspectiveCamera,
+    breadth: number,
+  ): boolean {
+    const slot = stop.slot
+    const frame = stop.frame
+    if (!slot || !frame) return false
     const near = frame.push + NEAR * view
     const height = plate.height * view
     // 离镜头越远，地上的同一段在画面里越矮：拉长这么多，整块名牌在画面里的高矮正好和宽窄相称
     const depth = ((camera.position.z - near) * height) / (camera.position.y - height / 2)
     const front = Math.max(stop.extent?.max[2] ?? 0, 0) * FRONT_SHARE
-    const room = near - CLEAR * view - frame.push - front
+    // 先把它伸向镜头的哪一截让出来，再从近的那条边往后退
+    const room = (NEAR - CLEAR) * view - front
     const fit = Math.min(1, room / depth, breadth / (plate.width * view))
     if (fit < MIN_FIT) return false
     plate.mesh.position.set(slot.centre - shift, 0.001 * view, near - (depth * fit) / 2)
@@ -250,7 +256,6 @@ export class FloorLabel {
     const block = Math.ceil(headLine + height * LEADING + padY * 2)
     plate.width = (width * metre) / view
     plate.height = (block * metre) / view
-    plate.stop = stop
     canvas.width = width
     canvas.height = block
 
