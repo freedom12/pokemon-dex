@@ -23,6 +23,8 @@ const props = defineProps<{
   entries: LineupEntry[]
   playing: boolean
   speed: number
+  /** 导出视频：不自己走 rAF，每一帧由外面调 stepFrame 推 */
+  manual?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -45,6 +47,7 @@ onMounted(() => {
     error.value = err instanceof Error ? err.message : '无法初始化 WebGL2 渲染器'
     return
   }
+  if (props.manual) scene.setManual(true)
   scene.setPlaying(props.playing)
   scene.setSpeed(props.speed)
   scene.onProgress((progress) => emit('progress', progress))
@@ -86,11 +89,24 @@ function seekEnd() {
   sceneRef.value?.seekEnd()
 }
 
+function setManual(manual: boolean) {
+  sceneRef.value?.setManual(manual)
+}
+
+function stepFrame(dt: number, draw = true) {
+  sceneRef.value?.advance(dt, draw)
+}
+
+/** 还在构建的模型数：导出时等它归零 */
+function building(): number {
+  return sceneRef.value?.building ?? 0
+}
+
 function step(direction: 1 | -1) {
   sceneRef.value?.step(direction)
 }
 
-defineExpose({ seek, seekStart, seekEnd, step })
+defineExpose({ seek, seekStart, seekEnd, step, setManual, stepFrame, building })
 </script>
 
 <style scoped>

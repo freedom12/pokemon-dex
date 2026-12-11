@@ -153,6 +153,13 @@ export class Row {
     return i
   }
 
+  /** 还在构建的模型数（外加精灵球）：导出视频时等它归零，画面才不会缺一只 */
+  get building(): number {
+    let n = this.balls.loading ? 1 : 0
+    for (const stop of this.stops) if (stop.requested && !stop.shown && !stop.failed) n++
+    return n
+  }
+
   /** 路线的起点（队伍坐标）：第一只整个还在画面外时镜头所在的头一个整米；第一只还没排到时为 null */
   get start(): number | null {
     const stop = this.stops[0]

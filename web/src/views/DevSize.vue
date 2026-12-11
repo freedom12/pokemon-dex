@@ -50,7 +50,14 @@
     <div v-else-if="!loaded" class="size-message">加载中...</div>
     <template v-else>
       <div class="size-stage">
-        <PokemonLineup ref="lineupRef" :entries="entries" :playing="playing" :speed="speed" @progress="onProgress" />
+        <PokemonLineup
+          ref="lineupRef"
+          :entries="entries"
+          :playing="playing"
+          :speed="speed"
+          :manual="EXPORT"
+          @progress="onProgress"
+        />
       </div>
 
       <div class="size-controls">
@@ -105,6 +112,8 @@ import type { Pokemon } from '../types'
 const PokemonLineup = defineAsyncComponent(() => import('../components/PokemonLineup.vue'))
 
 const SPEEDS = [0.5, 1, 1.5, 2, 3, 4]
+/** 导出视频：整页只剩画面，由外面的脚本一帧一帧推（见 scripts/render-size-video.ts） */
+const EXPORT = new URLSearchParams(location.search).has('export')
 /** 图鉴号在这之后有独立雌性模型的，雌性也排进队伍 */
 const FEMALE_AFTER = 493
 /** 无极巨化的无极汰那没有自己的模型，用的还是普通形态那一个：不排进队伍 */
@@ -294,11 +303,36 @@ onMounted(async () => {
       }
     })
     loaded.value = true
+    if (EXPORT) installExport()
   } catch {
     error.value = '数据加载失败，请刷新重试'
   }
   window.addEventListener('keydown', onKey)
 })
+
+/** 导出视频的脚本用：等画面挂好（ready）、定步长走帧（step）、等模型构建完（building） */
+function installExport(): void {
+  document.body.classList.add('export-size')
+  ;(window as unknown as { sizeExport?: unknown }).sizeExport = {
+    ready: () => !!lineupRef.value,
+    /** 队伍里有几只、第一个超极巨化在第几只：选段导出用 */
+    count: () => rows.value.length,
+    gmaxStart: () => rows.value.findIndex((row) => row.p.isDMax),
+    seek,
+    seekStart,
+    seekEnd,
+    speed: (value: number) => {
+      speed.value = value
+    },
+    manual: (on: boolean) => lineupRef.value?.setManual(on),
+    step: (dt: number, draw = true) => lineupRef.value?.stepFrame(dt, draw),
+    building: () => lineupRef.value?.building() ?? 0,
+    /** 等该构建的模型都构建完（在页面里等，不用每帧来回问） */
+    settle: async () => {
+      while ((lineupRef.value?.building() ?? 0) > 0) await new Promise((done) => setTimeout(done, 20))
+    },
+  }
+}
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
@@ -499,5 +533,29 @@ onBeforeUnmount(() => {
   .size-controls {
     flex-wrap: wrap;
   }
+}
+</style>
+
+<style>
+/* 导出视频（?export=1）：整页只剩画面，脚本按 1920×1080 抓帧 */
+body.export-size .nav,
+body.export-size .page-header,
+body.export-size .size-controls {
+  display: none !important;
+}
+
+body.export-size .container {
+  max-width: none !important;
+  padding: 0 !important;
+}
+
+body.export-size .size {
+  height: 100vh !important;
+}
+
+body.export-size .size-stage {
+  height: auto !important;
+  max-height: none !important;
+  flex: 1;
 }
 </style>

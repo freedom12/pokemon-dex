@@ -79,6 +79,8 @@ export class LineupScene {
   private readonly roars = new RoarClock()
   private playing = true
   private speed = 1
+  /** 导出视频：不自己走 rAF，每一帧由 `advance` 按固定的步长推 */
+  private manual = false
 
   constructor(canvas: HTMLCanvasElement, options: LineupSceneOptions = {}) {
     this.canvas = canvas
@@ -193,6 +195,29 @@ export class LineupScene {
     this.dirty = true
   }
 
+  /**
+   * 导出视频用：不再自己走 rAF，每一帧由 `advance` 按固定的步长推 —— 画面和动画都只跟步长有关，
+   * 同一段输入每次跑出来的帧是一样的
+   */
+  setManual(manual: boolean): void {
+    this.manual = manual
+    if (manual) cancelAnimationFrame(this.rafId)
+  }
+
+  /**
+   * 走一帧并画出来：`dt` 是这一帧的时长（秒），导出视频时由外面一帧一帧地推。
+   * `draw` 为 false 时只推进状态、不渲染（续跑时快速把镜头推到断点用）：动画、吼叫、排位都照走
+   */
+  advance(dt: number, draw = true): void {
+    if (this.disposed) return
+    this.frame(dt, draw)
+  }
+
+  /** 还在构建的模型数：导出时等它归零，画面才不会缺一只 */
+  get building(): number {
+    return this.row.building
+  }
+
   /** 上一只 / 下一只：滑到挨着的那一只的中间，它吼叫一声，镜头从那儿接着走 */
   step(direction: 1 | -1): void {
     const to = this.row.neighbour(this.index, direction)
@@ -240,9 +265,14 @@ export class LineupScene {
   // ─── 每一帧 ─────────────────────────────────────────────────────────────────
 
   private readonly tick = (timestamp: number): void => {
-    if (this.disposed) return
+    if (this.disposed || this.manual) return
     this.timer.update(timestamp)
-    const dt = Math.max(0, Math.min(this.timer.getDelta(), 0.1))
+    this.frame(Math.max(0, Math.min(this.timer.getDelta(), 0.1)))
+    this.rafId = requestAnimationFrame(this.tick)
+  }
+
+  /** 走一帧：`dt` 是这一帧的时长（秒）；`draw` 为 false 时不渲染 */
+  private frame(dt: number, draw = true): void {
     // 暂停时着色器里的火苗、烟照常流动
     this.environment.light.time += dt
     if (this.dirty) this.retrack()
@@ -260,10 +290,11 @@ export class LineupScene {
     }
     this.animate(dt)
     this.applyPose()
-    this.floorLabel.update(this.row, x, this.entered, this.dolly.height, this.camera, dt)
-    this.renderer.render(this.scene, this.camera)
+    if (draw) {
+      this.floorLabel.update(this.row, x, this.entered, this.dolly.height, this.camera, dt)
+      this.renderer.render(this.scene, this.camera)
+    }
     this.notify()
-    this.rafId = requestAnimationFrame(this.tick)
   }
 
   /** 画面能看到多宽，米 */
