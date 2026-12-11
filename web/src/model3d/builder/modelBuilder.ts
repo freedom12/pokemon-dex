@@ -342,11 +342,19 @@ export async function buildModel(options: BuildModelOptions): Promise<BuiltModel
         const tags: Record<string, string> = Object.fromEntries(st.m_Tags?.tags || [])
         const lm = (tags.LIGHTMODE || '').toUpperCase()
         if (SKIP_PASSES.has(lm)) continue
+        // 这个 pass 在这份数据里没有程序（编辑器里留下的空 pass，例如 MT/GroundEffect1st 的第二个）：
+        // 它不是"找不到变体"，而是本来就不画，静默跳过
+        const progs = p.progVertex.m_PlayerSubPrograms
+        if (!progs?.[0]?.length) continue
         const v = pickShaderVariant(s, p, kws)
         const f = v ? lib.variant(s, v.m_BlobIndex) : null
         if (!f) {
-          // 没有与材质关键字匹配的变体：这个 pass 不画
-          problems.push({ kind: 'shader', subject: t.m_Name, message: `没有匹配的着色器变体（pass ${lm || '默认'}）` })
+          // 有程序却抽不出源码：这个 pass 不画（值得报出来）
+          problems.push({
+            kind: 'shader',
+            subject: t.m_Name,
+            message: `抽不出着色器源码（pass ${lm || '默认'}，blob ${v?.m_BlobIndex ?? '?'}）`,
+          })
           continue
         }
 
@@ -389,6 +397,11 @@ export async function buildModel(options: BuildModelOptions): Promise<BuiltModel
           offsetUnits: st.offsetUnits ? sv(st.offsetUnits) : 0,
         })
       }
+    }
+
+    // 有着色器却一个 pass 都没画成：这个材质画不出来，值得报出来（模型会缺一块）
+    if (s && !passes.length) {
+      problems.push({ kind: 'shader', subject: t.m_Name, message: '这个材质一个 pass 都没能画（模型会缺部件）' })
     }
 
     for (const [n, v] of Object.entries(ints)) floats[n] = Number(v)

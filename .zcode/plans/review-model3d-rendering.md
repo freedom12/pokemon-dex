@@ -710,3 +710,78 @@ B 阶段新增单测 `src/model3d/__tests__/drawPart.test.ts`（3 组）：蒙�
 ### 还剩的收尾
 
 - 无头 Chrome 的冒烟脚本目前仍是一次性的（每轮写完就删）。要长期当回归手段的话，可以照 `scripts/snapshot-model.ts` 的样子整理成 `scripts/smoke-e2e.ts`：起 dev server → CDP 打开三个页面 → 点一遍 → 断言控制台无异常 + 存截图。
+
+## 10. 对着原游戏挖出来的问题（2026-12-11）
+
+### 先看 `unpack/` 里到底有什么能当证据
+
+| 位置 | 内容 | 能证明什么 |
+|---|---|---|
+| `unpack/cs/Assembly-CSharp/**` | 2930 个 `.cs`，**Il2CppDumper 出来的签名桩**（方法体是空的，只有 `Address(RVA=...)`） | 只能读结构：类、字段、方法名、枚举。行为要靠 `libil2cpp.so` 反汇编 |
+| `unpack/apk/assets/bin/Data/**` | Unity 6000.0.71f1 的玩家数据（`sharedassets0.assets` 58MB 等），**TypeTree 被剥掉了（0/88）**，我们自己的解码器读不了；`sharedassets0` 里只有 5 个 Shader，**没有模型着色器**（`GroundEffect1st` 这个名字在整个 Data 目录里搜不到） | 模型与着色器是**运行时下载**的，APK 里没有 |
+| `unpack/apk/assets/bin/Data/Managed/Metadata/global-metadata.dat` | 12.4MB 的托管字符串/元数据 | 字符串级证据：托管代码里到底出现过哪些属性名 |
+| `libil2cpp.so`（75MB） | 无任何明文（字符串都在 metadata 里） | 不 grep 字符串 |
+
+于是"地面以下"这件事的证据链是：**metadata 里的字符串 + 模型 bundle 的材质数据 + 着色器源码**，加一份复现。
+
+### 证据一：`MT/GroundEffect1st` 到底怎么切
+
+从线上着色器库拉出来（脚本已删，源码留在 `web/out/shader/`）：
+
+```glsl
+// 顶点：把世界坐标换到"原点空间"
+u_xlat1.xyz = u_xlat0.yyy * hlslcc_mtx4x4_worldToOrigin[1].xyz;   // 84-88 行
+vs_TEXCOORD5.xyz = u_xlat0.xyz;
+
+// 片元：原点空间 y < 0 直接 discard
+u_xlatb0.x = vs_TEXCOORD5.y < 0.0;
+if (u_xlatb0.x) { discard; }                                       // 93-94 行
+```
+
+- 它**不是**"把原点以下切掉"的通用规则，而是**一个地面效果体的着色器**：除了 discarding，它还采样 `_GourndEffectMaskTex`（滚动遮罩，`_GroundEffectMaskTex_ST` + `GroundEffectMaskUV` 驱动）、乘 `_GroundEffectCol` 和 `_MaskAddValue`。
+- **`_worldToOrigin` 是这套 shader 的矩阵 uniform，不是三个 Unity 内建矩阵之一。**
+
+### 证据二：原游戏从来没喂过这个矩阵
+
+- `global-metadata.dat`（全部托管字符串）里：有 `_GourndEffectMaskTex`、`_orginTransform`、`MitakePrefabEntity`、`AK_PartsSkel01`，**没有 `_worldToOrigin`**（大小写都试过）。
+- 模型 bundle 里 Gengar 那 6 个材质只存了 `m_TexEnvs / m_Ints / m_Floats / m_Colors`，**没有 `m_Matrices`**；着色器的属性表里也没有 `_worldToOrigin`（它只是编译进 GLSL 的运行时 uniform）。
+- 结论：**Unity 里这个 uniform 会停在 0 矩阵** ⇒ `vs_TEXCOORD5 = 0` ⇒ `0 < 0` 为假 ⇒ **原游戏里这句 discard 实际不生效**。
+
+这是本项目的一处"善意加戏"：`renderer/drawPart.ts` 每帧把 `inverse(originNode.matrixWorld)` 喂给 `_worldToOrigin`，于是**我们切了原游戏不切的东西**。代码里那句注释"The only shader that discards everything below the model's origin"是读着色器得出的推断，而不是对着游戏验证过的行为。
+
+### 证据三：那段被切掉的几何是真的存在，而且和待机动作有关
+
+`pm0094_51_00`（超级耿鬼）：1 个网格 / 6 个材质**全部**是 `MT/GroundEffect1st`；`originNode=14 (Origin)`（根的直系子节点）。
+
+| 量 | 值 |
+|---|---|
+| 静止姿势几何 | y ∈ [-0.013, 2.626]（底面基本就在原点平面上） |
+| 待机全程包围盒 | y ∈ [-0.583, 2.208] |
+| 待机时 Origin 节点的运动 | 位置恒 0、朝向恒 +Y（有轨道但都是常值） |
+
+也就是说：**模型静止时底面是平的，待机动画里身体会沉到原点以下 0.58 米**。所以这句 discard 的原始用途是"让下沉的身体在地面处消失"；我们的绑定让这个意图生效，但也正是它产生了硬边。
+
+### 证据四：锯齿从哪来
+
+- `discard` 是**片元级**剔除：被丢弃的片元不参与覆盖率计算，**MSAA 救不了它**。而模型自身的轮廓有 MSAA 抗锯齿 → 于是**同一张图里轮廓平滑、切口锯齿**，这就是肉眼最容易注意到的"不一致"。
+- 我们现在的分辨率是 `min(devicePixelRatio, 2)`：在 1× 屏上等于没超采样，切口按 CSS 像素锯齿；手机上 DPR 2–3，同样的 shader 看起来就细得多。
+- 现场复现（详情页 473×473 画布，NearestNeighbor 放大 2 倍）：`web/out/smoke/gengar-crop.png`。切口在两只手和身体的底部，是一条**直的硬边**。
+
+### 顺带挖出来的其它问题（都对着证据）
+
+1. **`cutAtGround` 放错了层**：这是**材质/pass 级**的事实（某个材质的某个 pass 会不会切），我们在 `modelFacts` 里把"任意材质用了这个 shader"折成**模型级布尔**，再拿它去裁包围盒（`framing`、`measureModel`）。地面效果体（只有一块地面贴花用了这个 shader）会被错误地裁掉整个模型的包围盒。
+2. **切平面绑定的是会被动画驱动的节点**。Gengar 的 `Origin` 在待机里是常值所以没事，但轨道是存在的（6 个动作里 3 个有 pos/rot/scl）；只要某只模型的原点节点被动画带着走，切平面就会跟着扫。
+3. **材质矩阵属性没进数据契约**：`exportMat` 只读 `m_TexEnvs/m_Ints/m_Floats/m_Colors`，`m_Matrices` 直接丢弃（Gengar 没有，但别的包可能有），将来一旦出现就会静默失效。
+4. **`problems` 通道的一处误报（本次已修）**：`MT/GroundEffect1st` 的第二个 pass 在数据里**没有子程序**（编辑器里留下的空 pass），旧代码把它当"找不到匹配的变体"报了 6 条。现在：没有子程序 → 静默跳过；有子程序但抽不出源码 → 报"抽不出着色器源码"；整个材质一个 pass 都没成 → 报"模型会缺部件"。Gengar 页面的问题列表已清空（`gengar-cut4.png` 对应的一次检查 `problems: []`）。
+
+### 建议（按"要不要现在做"排序）
+
+| 做什么 | 为什么 | 代价 |
+|---|---|---|
+| **A. 把地面切从"模型级布尔"改成"材质/pass 级规则"** | 现在这条规则同时管着取景与量包围盒，把地面贴花的存在误当成"整只模型都被切" | 小：`ModelFacts.cutAtGround` 换成 `readModelFacts` 给出的"哪些 submesh 会被切"，`framing` 只裁这些 submesh 的范围 |
+| **B. 切口的抗锯齿**，三选一：①画布超采样（像素比 2–3，最省事、所有硬边一起受益）；②把 discard 换成"覆盖率渐变"并开 `SAMPLE_ALPHA_TO_COVERAGE`（只动这些材质，效果最好）；③`gl_ClipDistance` 几何裁剪（最正确，但要 `WEBGL_clip_cull_distance` 扩展，WebGL2 支持面还不稳） | 硬边是 `discard` 的固有属性，MSAA 无法介入 | ①小；②中（`shaderPatcher` 里加一条补丁 + 每次绘制开关 GL 状态）；③大且依赖浏览器 |
+| **C. 把"喂不喂 `_worldToOrigin`"变成显式策略**：`options.groundCut: 'auto' \| 'off' \| 'origin'`，默认 `auto`＝只在材质确实带 `_worldToOrigin` 的 pass 上喂；并在注释里写清"原游戏不喂"的证据 | 现在是隐式行为，谁也不知道自己和游戏差在哪；显式之后可以用一张游戏截图直接对 | 小 |
+| **D. 补 `m_Matrices` 解码**（材质矩阵属性进 `MaterialData`） | 数据契约补全，避免将来静默丢失 | 小 |
+| **E. 要真把游戏行为钉死**：用 `unpack/_tools` 里的 Il2CppDumper/ghidra 反汇编 `MitakePrefabEntity.UpdateRenderStates`（0x1ED5B58）与 `ModelController2.Init`（0x1C51678），看它到底把哪些矩阵写进 property block | metadata 只能证明"没有这个字符串"，反汇编才能证明"写了什么" | 中（要起 ghidra，一次几十行伪代码） |
+
+> 现场结论：**这句 discard 在我们的查看器里是"有效"的（原游戏里是死代码），硬边是 discard 的固有行为**。所以"和原游戏不一致"有两层：一是我们多切了一刀；二是即使要切，也得自己补抗锯齿。切口本身的位置（原点平面）和 Gengar 的建模意图（静止时底面贴地）是吻合的。
