@@ -6,13 +6,12 @@ import { AssetEnv, CID, type SerializedObjectRef } from '../unity/serializedFile
 import { decodeClip, type UnityAnimationClipAsset } from './clipDecoder'
 import {
   BufferBuilder,
-  convPos,
-  convQuat,
   crc32,
   mat44FromUnity,
-  mirrorMat,
   pathIdKey,
 } from './math'
+import { mirrorMatrix, mirrorPoint, mirrorPositions, mirrorQuat, mirrorTangents } from './space'
+import { ATTRIBUTE } from '../vertexAttributes'
 import { decodeMesh, type UnityMeshAsset } from './meshDecoder'
 import {
   parseQueueTag,
@@ -211,8 +210,8 @@ export async function buildModel(options: BuildModelOptions): Promise<BuiltModel
     nodes.push({
       name: go ? go.m_Name : 'node',
       parent,
-      pos: convPos([p.x, p.y, p.z]),
-      rot: convQuat([r.x, r.y, r.z, r.w]),
+      pos: mirrorPoint([p.x, p.y, p.z]),
+      rot: mirrorQuat([r.x, r.y, r.z, r.w]),
       scl: [s.x, s.y, s.z],
       active: go ? !!go.m_IsActive : true,
     })
@@ -440,41 +439,12 @@ export async function buildModel(options: BuildModelOptions): Promise<BuiltModel
 
     const nv = h.nv
     const attrs: Record<string, AttributeRef> = {}
-    {
-      const p = h.pos.data
-      const a = new Float32Array(nv * 3)
-      for (let i = 0; i < nv; i++) {
-        a[i * 3] = -p[i * h.pos.dim]
-        a[i * 3 + 1] = p[i * h.pos.dim + 1]
-        a[i * 3 + 2] = p[i * h.pos.dim + 2]
-      }
-      attrs.a_POSITION0 = [3, ...bb.add(a)]
-    }
-    if (h.nrm) {
-      const p = h.nrm.data
-      const d = h.nrm.dim
-      const a = new Float32Array(nv * 3)
-      for (let i = 0; i < nv; i++) {
-        a[i * 3] = -p[i * d]
-        a[i * 3 + 1] = p[i * d + 1]
-        a[i * 3 + 2] = p[i * d + 2]
-      }
-      attrs.a_NORMAL0 = [3, ...bb.add(a)]
-    }
-    if (h.tan) {
-      const p = h.tan.data
-      const a = new Float32Array(nv * 4)
-      for (let i = 0; i < nv; i++) {
-        a[i * 4] = -p[i * 4]
-        a[i * 4 + 1] = p[i * 4 + 1]
-        a[i * 4 + 2] = p[i * 4 + 2]
-        a[i * 4 + 3] = -p[i * 4 + 3]
-      }
-      attrs.a_TANGENT0 = [4, ...bb.add(a)]
-    }
-    if (h.col) attrs.in_COLOR0 = [h.col.dim, ...bb.add(h.col.data)]
+    attrs[ATTRIBUTE.position] = [3, ...bb.add(mirrorPositions(h.pos.data, nv, h.pos.dim))]
+    if (h.nrm) attrs[ATTRIBUTE.normal] = [3, ...bb.add(mirrorPositions(h.nrm.data, nv, h.nrm.dim))]
+    if (h.tan) attrs[ATTRIBUTE.tangent] = [4, ...bb.add(mirrorTangents(h.tan.data, nv))]
+    if (h.col) attrs[ATTRIBUTE.color] = [h.col.dim, ...bb.add(h.col.data)]
     h.uv.forEach((u, i) => {
-      if (u) attrs[`in_TEXCOORD${i}`] = [u.dim, ...bb.add(u.data)]
+      if (u) attrs[ATTRIBUTE.texcoord(i)] = [u.dim, ...bb.add(u.data)]
     })
 
     let skin: SkinData | null = null
@@ -489,7 +459,7 @@ export async function buildModel(options: BuildModelOptions): Promise<BuiltModel
         const n = nodeForTransform(ro, b)
         return n === undefined ? -1 : n
       })
-      const binds = mesh.m_BindPose.slice(0, bones.length).map((bp) => mirrorMat(mat44FromUnity(bp)))
+      const binds = mesh.m_BindPose.slice(0, bones.length).map((bp) => mirrorMatrix(mat44FromUnity(bp)))
       const bi = new Float32Array(nv * 4)
       const bw = new Float32Array(nv * 4)
       for (let v = 0; v < nv; v++) {
@@ -507,8 +477,8 @@ export async function buildModel(options: BuildModelOptions): Promise<BuiltModel
         }
         for (let k = 0; k < 4; k++) bw[v * 4 + k] /= sum
       }
-      attrs.a_skinIndex = [4, ...bb.add(bi)]
-      attrs.a_skinWeight = [4, ...bb.add(bw)]
+      attrs[ATTRIBUTE.skinIndex] = [4, ...bb.add(bi)]
+      attrs[ATTRIBUTE.skinWeight] = [4, ...bb.add(bw)]
       skin = {
         bones: bones.map((b) => Math.max(b, 0)),
         boneInverses: binds.map((M) => {
@@ -563,8 +533,9 @@ export async function buildModel(options: BuildModelOptions): Promise<BuiltModel
     }
 
     const ab = skin && r.m_AABB ? r.m_AABB : mesh.m_LocalAABB
+    // 排序用的中心也在 three 空间：它是 Unity 的本地包围盒中心镜像过来的
     const sortCenter: [number, number, number] = ab?.m_Center
-      ? [-ab.m_Center.x, ab.m_Center.y, ab.m_Center.z]
+      ? mirrorPoint([ab.m_Center.x, ab.m_Center.y, ab.m_Center.z])
       : [0, 0, 0]
 
     rendererIndex.set(keyOf(ro), meshesOut.length)

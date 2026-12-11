@@ -1,4 +1,5 @@
 import type { PreparedShader, ShaderVariantData, UniformTypeInfo } from '../types/model'
+import { ATTRIBUTE, UNITY_INPUT, UNITY_INPUT_NAMES, attributeNameOf } from '../vertexAttributes'
 
 function parseUniformTypes(src: string, out: Record<string, UniformTypeInfo>): void {
   const re = /uniform\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+(\w+)\s*(\[\s*\d+\s*\])?\s*;/g
@@ -11,19 +12,22 @@ function parseUniformTypes(src: string, out: Record<string, UniformTypeInfo>): v
 /** Injects GPU bone-texture skinning in front of the original Unity vertex shader */
 function injectSkinning(vs: string): string {
   const present: Record<string, string> = {}
-  const patched = vs.replace(
-    /\bin\s+((?:lowp|mediump|highp)\s+)?(vec[234])\s+in_(POSITION0|NORMAL0|TANGENT0)\s*;/g,
-    (_m, p: string | undefined, t: string, n: string) => {
-      present[n] = t
-      return `in ${p || ''}${t} a_${n};\n${t} in_${n};`
-    },
+  // 输入名与几何体属性名都来自 vertexAttributes：Unity 声明 `in vec3 in_POSITION0;`，
+  // 这里把它拆成几何体的 `a_POSITION0` 加一个同名变量，着色器其余部分照旧读原来的名字
+  const inputDeclaration = new RegExp(
+    `\\bin\\s+((?:lowp|mediump|highp)\\s+)?(vec[234])\\s+(${UNITY_INPUT_NAMES.join('|')})\\s*;`,
+    'g',
   )
+  const patched = vs.replace(inputDeclaration, (_m, p: string | undefined, t: string, n: string) => {
+    present[n] = t
+    return `in ${p || ''}${t} ${attributeNameOf(n)};\n${t} ${n};`
+  })
 
   const decl = `
 uniform highp sampler2D u_boneTex;
 uniform int u_skinned;
-in vec4 a_skinIndex;
-in vec4 a_skinWeight;
+in vec4 ${ATTRIBUTE.skinIndex};
+in vec4 ${ATTRIBUTE.skinWeight};
 mat4 _bone(float i) {
   int r = int(i + 0.5);
   return mat4(texelFetch(u_boneTex, ivec2(0, r), 0), texelFetch(u_boneTex, ivec2(1, r), 0),
@@ -33,26 +37,32 @@ mat4 _bone(float i) {
   let pro = `
     mat4 _sk = mat4(1.0);
     if (u_skinned == 1) {
-      _sk = a_skinWeight.x * _bone(a_skinIndex.x) + a_skinWeight.y * _bone(a_skinIndex.y)
-          + a_skinWeight.z * _bone(a_skinIndex.z) + a_skinWeight.w * _bone(a_skinIndex.w);
+      _sk = ${ATTRIBUTE.skinWeight}.x * _bone(${ATTRIBUTE.skinIndex}.x) + ${ATTRIBUTE.skinWeight}.y * _bone(${ATTRIBUTE.skinIndex}.y)
+          + ${ATTRIBUTE.skinWeight}.z * _bone(${ATTRIBUTE.skinIndex}.z) + ${ATTRIBUTE.skinWeight}.w * _bone(${ATTRIBUTE.skinIndex}.w);
     }
 `
-  if (present.POSITION0) {
+  const positionIn = UNITY_INPUT.position
+  const normalIn = UNITY_INPUT.normal
+  const tangentIn = UNITY_INPUT.tangent
+  if (present[positionIn]) {
+    const a = attributeNameOf(positionIn)
     const expr =
-      present.POSITION0 === 'vec4'
-        ? '_sk * vec4(a_POSITION0.xyz, 1.0)'
-        : `(_sk * vec4(a_POSITION0.xyz, 1.0)).${present.POSITION0 === 'vec3' ? 'xyz' : 'xy'}`
-    pro += `    in_POSITION0 = ${expr};\n`
+      present[positionIn] === 'vec4'
+        ? `_sk * vec4(${a}.xyz, 1.0)`
+        : `(_sk * vec4(${a}.xyz, 1.0)).${present[positionIn] === 'vec3' ? 'xyz' : 'xy'}`
+    pro += `    ${positionIn} = ${expr};\n`
   }
-  if (present.NORMAL0) {
+  if (present[normalIn]) {
+    const a = attributeNameOf(normalIn)
     const expr =
-      present.NORMAL0 === 'vec4'
-        ? 'vec4(mat3(_sk) * a_NORMAL0.xyz, 0.0)'
-        : 'mat3(_sk) * a_NORMAL0.xyz'
-    pro += `    in_NORMAL0 = ${expr};\n`
+      present[normalIn] === 'vec4'
+        ? `vec4(mat3(_sk) * ${a}.xyz, 0.0)`
+        : `mat3(_sk) * ${a}.xyz`
+    pro += `    ${normalIn} = ${expr};\n`
   }
-  if (present.TANGENT0) {
-    pro += `    in_TANGENT0 = vec4(mat3(_sk) * a_TANGENT0.xyz, a_TANGENT0.w);\n`
+  if (present[tangentIn]) {
+    const a = attributeNameOf(tangentIn)
+    pro += `    ${tangentIn} = vec4(mat3(_sk) * ${a}.xyz, ${a}.w);\n`
   }
 
   const mi = patched.search(/void\s+main\s*\(\s*\)\s*\{/)

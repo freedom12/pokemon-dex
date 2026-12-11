@@ -13,6 +13,7 @@
     "fetch-battle-usage-swsh": "tsx scripts/fetch-battle-usage-swsh.ts",
     "dev": "vite",
     "bounds": "tsx scripts/build-model-bounds.ts",
+    "snapshot": "tsx scripts/snapshot-model.ts",
     "test": "tsx --test \"src/**/__tests__/*.test.ts\"",
     "typecheck": "vue-tsc --noEmit -p tsconfig.app.json && vue-tsc --noEmit -p tsconfig.node.json",
     "build": "tsx scripts/build-data.ts && pnpm typecheck && vite build",

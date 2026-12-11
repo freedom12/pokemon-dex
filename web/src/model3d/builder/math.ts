@@ -7,15 +7,7 @@ export type Mat4Rows = [
   [number, number, number, number],
 ]
 
-/** Unity (left-handed) -> Three.js (right-handed) position mirror on X */
-export function convPos(v: Vec3): Vec3 {
-  return [-v[0], v[1], v[2]]
-}
-
-/** Unity (left-handed) -> Three.js (right-handed) quaternion mirror on X */
-export function convQuat(q: Quat): Quat {
-  return [q[0], -q[1], -q[2], q[3]]
-}
+// 手性转换（位置 / 四元数 / 矩阵）在 space.ts：那一条规则只住在那儿。
 
 export function mat44FromUnity(m: Record<string, number>): Mat4Rows {
   const rows: number[][] = []
@@ -29,11 +21,6 @@ export function mat44FromUnity(m: Record<string, number>): Mat4Rows {
   return rows as Mat4Rows
 }
 
-/** S * M * S with S = diag(-1, 1, 1, 1) */
-export function mirrorMat(M: Mat4Rows): Mat4Rows {
-  const s = [-1, 1, 1, 1]
-  return M.map((row, i) => row.map((v, j) => v * s[i] * s[j])) as Mat4Rows
-}
 
 export function quatMul(a: Quat, b: Quat): Quat {
   const [x1, y1, z1, w1] = a

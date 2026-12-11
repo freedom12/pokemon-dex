@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { ShaderPropertyType } from '../types/model'
 import type { ShaderPropertyDriver } from '../types/model'
+import { toUnityX } from '../builder/space'
 import type { PropertyBlock } from './propertyBlock'
 
 const COLOR_ST = '_Col0Tex_ST'
@@ -15,8 +16,8 @@ const tmpMat = new THREE.Matrix4()
  * arm for arm as MitakePrefabEntity.ShaderProperty.Apply does each frame.
  *
  * The formulas are the game's, in Unity space: `p` is textureTransform.localPosition, `s` its uvScale
- * and `o` overrideTextureTransform.localPosition. Node positions are stored mirrored on x, so they
- * are converted back once on the way in.
+ * and `o` overrideTextureTransform.localPosition. Node positions are stored in three space (the decoder
+ * mirrors them, see `builder/space.ts`), so they are converted back once on the way in.
  */
 export function applyShaderProperty(
   d: ShaderPropertyDriver,
@@ -27,9 +28,10 @@ export function applyShaderProperty(
   const node = nodes[d.node]
   if (!node) return
   const overrideNode = d.overrideNode >= 0 ? nodes[d.overrideNode] : undefined
-  const px = -node.position.x
+  // 游戏的公式要 Unity 空间的坐标：节点位置在 three 空间里，镜像的规则只在 builder/space.ts
+  const px = toUnityX(node.position.x)
   const py = node.position.y
-  const ox = overrideNode ? -overrideNode.position.x : 0
+  const ox = overrideNode ? toUnityX(overrideNode.position.x) : 0
   let sx = d.uvScale[0]
   let sy = d.uvScale[1]
   // the shader samples uv * (sx, sy) + (u, v)

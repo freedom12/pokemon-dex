@@ -2,6 +2,10 @@
 //
 // 目录、模型、材质、网格、动作，以及构建出来的一整只 `BuiltModel`。不依赖 three：后台线程、Node 脚本、
 // 测试都能直接用。
+//
+// 坐标：这里的数据**已经是 three 空间**——解码时对 Unity 的左手系做过一次镜像（位置/法线/切线/中心取 x 的负、
+// 四元数取 y/z 的负、绑骨矩阵左右各乘 S、三角形后两个顶点互换），规则只在 `builder/space.ts` 一处。
+// 只有按游戏公式计算的 `ShaderProperty` 要反解回 Unity 空间（见 `renderer/shaderProperty.ts`）。
 
 export interface CatalogModelEntry {
   name: string

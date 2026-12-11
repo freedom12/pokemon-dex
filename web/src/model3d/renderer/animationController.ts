@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import type { AnimationData, AnimationEventData, MeshData, ModelData, SubmeshData } from '../types/model'
+import { ATTRIBUTE } from '../vertexAttributes'
 import type { DrawPart, PartUploadState } from './drawPart'
 import type { PropertyBlock } from './propertyBlock'
 import { applyShaderProperty } from './shaderProperty'
@@ -658,13 +659,13 @@ export class ModelAnimationController {
     for (const m of this.meshes) {
       if (!m.group.visible && anyVisible) continue
       const geo = m.parts[0]?.geometry
-      const position = geo?.getAttribute('a_POSITION0')
+      const position = geo?.getAttribute(ATTRIBUTE.position)
       if (!geo || !position) continue
       const positions = position.array
       const count = positions.length / 3
       const step = Math.max(1, Math.floor(count / 2000))
-      const skinIndex = m.skin && m.boneData ? geo.getAttribute('a_skinIndex') : null
-      const skinWeight = m.skin && m.boneData ? geo.getAttribute('a_skinWeight') : null
+      const skinIndex = m.skin && m.boneData ? geo.getAttribute(ATTRIBUTE.skinIndex) : null
+      const skinWeight = m.skin && m.boneData ? geo.getAttribute(ATTRIBUTE.skinWeight) : null
       const skinned = !!m.skin && !!m.boneData && !!skinIndex && !!skinWeight
       const nodeMatrix = m.md.node >= 0 ? this.nodes[m.md.node].matrixWorld : IDENT
 

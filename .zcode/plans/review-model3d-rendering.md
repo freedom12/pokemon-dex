@@ -685,19 +685,28 @@ B 阶段新增单测 `src/model3d/__tests__/drawPart.test.ts`（3 组）：蒙�
 
 > 顺带解释一个"看起来坏了"的现象：详情页的四个角控制器在无头截图里是不可见的，因为 CSS 是 `@media (hover: hover)` 下默认 `opacity: 0; visibility: hidden`、鼠标移入才显形 —— 既有设计，不是这次改坏。
 
-### 阶段 D（前两项已完成）
+### 阶段 D：前两项（已完成）
 
 | 项 | 做法 | 验证 |
 |---|---|---|
 | **types.ts 三分** | `types/unity.ts`（Unity 反序列化 DTO）、`types/model.ts`（解码产物 + 动作表/表情通道）、`types/viewer.ts`（公共面，只有它 import three）。`types.ts` 已删；23 个文件的 import 按名字自动改写（模型侧从 `../types/model` 取，解码器一条不碰 viewer）。代价为零：全是类型搬运 | `typecheck`（三文件互不越界）、58 单测、eslint、`vite build`；`decode/index.ts` 现在只 `export type *` unity + model |
 | **取景/过渡抽出** | 新增 `renderer/viewDirector.ts` 的 `ViewDirector`：框架计算（三种缩放模式）、预置视角、俯仰限制、平滑过渡状态机、`viewKeyOf`。引擎从 665 行降到 581 行，只留"算框架 → 摆相机 → 设 near/far 与网格线 → 通知状态"这层接线 | 新增 `__tests__/viewDirector.test.ts` 6 组（原始模式的固定机位与注视点、自动模式按包围盒、摆位后报告得出预置视角、过渡先报目的地且路上相机在动、抓住相机就地结束、没有模型时不动）→ 58 个用例全过；无头 Chrome 复跑 `/dev/model`：三种缩放各截一张（`web/out/smoke/d1-d4`）、点轴转到侧视角有选中环（`d5`）、回默认视角（`d6`），0 未捕获异常 |
 
-### 阶段 D（剩下两项，需要专门的回归手段）
+### 阶段 D：② 属性名契约 + ① 坐标镜像（已完成）
 
-| 项 | 为什么还没动 | 打算怎么做 |
+| 项 | 做法 | 验证 |
 |---|---|---|
-| **顶点属性名进契约** | 收益集中在"改一处名字不用动三处"，但要同时改 `shaderPatcher` 的正则与 `meshDecoder` 的布局表，和下一项碰的是同一批代码，放在一起做省一次全量验证 | 新 `builder/vertexAttributes.ts`：名字常量 + `attributeLayout(name)`；`modelBuilder`、`modelRuntime.createMeshGeometry`、`animationController.measureBounds`、`shaderPatcher.injectSkinning` 全部改用它；再加一条单测断言名字清单与 `injectSkinning` 的产出对得上 |
-| **坐标镜像收归一处** | 它改的是"顶点/法线/切线/绑骨/动画平移/sortCenter 各在哪取负"这一整套，错了只在画面上体现（模型翻面、法线反动），必须逐通道比对 | 先建**基准快照**：用现在的代码解码 5 只真实模型（普通 / 地面剪切 / 超极巨化 / 雌性 / 多部件），把 `mountModel` 之后的运行时可测量抓成 JSON —— 节点 TRS、每条几何属性的内容哈希、蒙皮骨索引与逆矩阵、每条动作的关键帧值、`sortCenter`、透明簇顺序。重构后再抓一遍，逐项比对必须全等。快照脚本不进仓库（要联网取包），但可以留成 `scripts/snapshot-model.ts` 供以后用 |
+| **② 顶点属性名进契约** | 新增 `model3d/vertexAttributes.ts`：`ATTRIBUTE`（几何体上挂的名字，也是打过补丁的着色器读的变量）、`UNITY_INPUT`（Unity 着色器声明的 `in_*`）、`attributeNameOf()`。`modelBuilder` 写属性、`modelRuntime.createMeshGeometry` 挂属性与补默认通道、`animationController.measureBounds` 取位置/蒙皮、`shaderPatcher` 的注入正则与生成的 GLSL 全部改用它 | 新增 `__tests__/vertexAttributes.test.ts`：断言"Unity 输入名 + `a_` = 几何体属性名"，并真的用一段 Unity 风格的顶点着色器跑 `prepareShader`，检查注入后声明了 `a_POSITION0`/`a_skinIndex` 且把蒙皮结果写回 `in_POSITION0` → 64 个用例全过 |
+| **① 坐标镜像收归一处** | 新增 `builder/space.ts` 独占手性规则：`mirrorPoint` / `mirrorQuat` / `mirrorMatrix`（S·M·S）/ `mirrorPositions` / `mirrorTangents`（含 w）/ `toUnityX`。解码器里原来四处手写取负（位置、法线、切线、sortCenter）与 `convPos`/`convQuat`/`mirrorMat` 全部收进来，`math.ts` 只剩"读 Unity 数据"的工具；`shaderProperty.ts` 的反解改成 `toUnityX` 并指向 space.ts；`types/model.ts` 头部写明"这里的数据已经是 three 空间" | 见下：基准快照逐项比对 |
 
-最后一件事：这次无头 Chrome 冒烟脚本是一次性的（跑完删了）。如果希望以后每轮都能"点一遍"，可以把它整理成 `scripts/smoke-e2e.ts`（复用 `render-size-video.ts` 的 CDP 客户端，跑三种页面 + 断言控制台无异常 + 存截图）。
+**基准快照怎么做的**：`scripts/snapshot-model.ts`（`pnpm snapshot`）用 9 只真实模型（普通 / 超级进化 / 超级巨化 / 多部件 / 超梦），把"解码 + `mountModel` 之后"的可测量抓成 JSON：整份 bin 的 sha1、节点 TRS、**每条几何属性（位置/法线/切线/UV/顶点色/蒙皮索引与权重/索引）的内容哈希**、蒙皮逆矩阵、动作关键帧的 times/values 哈希、排序中心、透明簇、包围盒。改动前后各跑一次逐项比对：
 
+- 9 只模型**全部相同**；唯一的差异是动作轨道名里 three 每次构造都会换的 `Object3D.uuid`（换成占位符后完全一致）
+- 覆盖到 4 个透明簇、35 个蒙皮网格（`pm0012_81_00`）与 2 个表情层的模型
+- 已知缺口：这 9 只都没有用 `MT/GroundEffect1st`（地面剪切只影响取景与量包围盒，那条规则已由 `readModelFacts` 的单测扣住）
+
+另外用无头 Chrome 复跑 `/dev/model`：着色器注入改成按契约拼之后模型照常编译渲染（`web/out/smoke/e2e-attributes.png`），0 未捕获异常、0 控制台错误。
+
+### 还剩的收尾
+
+- 无头 Chrome 的冒烟脚本目前仍是一次性的（每轮写完就删）。要长期当回归手段的话，可以照 `scripts/snapshot-model.ts` 的样子整理成 `scripts/smoke-e2e.ts`：起 dev server → CDP 打开三个页面 → 点一遍 → 断言控制台无异常 + 存截图。

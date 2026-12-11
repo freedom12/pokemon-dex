@@ -1,5 +1,6 @@
 import type { AnimationEventData } from '../types/model'
-import { convQuat, eulerToQuat, type Quat } from './math'
+import { eulerToQuat, type Quat } from './math'
+import { mirrorPoint, mirrorQuat } from './space'
 
 export interface UnityAnimationClipAsset {
   m_Name: string
@@ -178,9 +179,7 @@ export function decodeClip(
         if (attr === 1) {
           const a = new Float32Array(nf * 3)
           for (let i = 0; i < nf; i++) {
-            a[i * 3] = -comps[0][i]
-            a[i * 3 + 1] = comps[1][i]
-            a[i * 3 + 2] = comps[2][i]
+            a.set(mirrorPoint([comps[0][i], comps[1][i], comps[2][i]]), i * 3)
           }
           tr.pos = a
         } else if (attr === 3) {
@@ -207,7 +206,7 @@ export function decodeClip(
               q = [-q[0], -q[1], -q[2], -q[3]]
             }
             prev = q
-            a.set(convQuat(q), i * 4)
+            a.set(mirrorQuat(q), i * 4)
           }
           tr.rot = a
         }

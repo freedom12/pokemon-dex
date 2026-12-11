@@ -12,6 +12,7 @@ import * as THREE from 'three'
 import type { BuiltModel, MeshData, ModelData, PreparedShader, ShaderVariantKey, TextureInfo } from '../types/model'
 import type { ModelTextureInfo } from '../types/viewer'
 import { readModelFacts, type ModelFacts } from '../modelFacts'
+import { ATTRIBUTE } from '../vertexAttributes'
 import {
   buildThreeClip,
   ModelAnimationController,
@@ -121,25 +122,25 @@ function createMeshGeometry(md: MeshData, bin: ArrayBuffer): THREE.BufferGeometr
   for (const [k, [size, off, len]] of Object.entries(md.attributes)) {
     const a = new THREE.BufferAttribute(f32(off, len), size)
     geo.setAttribute(k, a)
-    if (k === 'a_POSITION0') geo.setAttribute('position', a)
-    if (k === 'a_NORMAL0') geo.setAttribute('normal', a)
+    if (k === ATTRIBUTE.position) geo.setAttribute('position', a)
+    if (k === ATTRIBUTE.normal) geo.setAttribute('normal', a)
   }
-  if (!md.attributes.a_skinIndex) {
+  if (!md.attributes[ATTRIBUTE.skinIndex]) {
     const n = md.vertexCount
-    geo.setAttribute('a_skinIndex', new THREE.BufferAttribute(new Float32Array(n * 4), 4))
-    geo.setAttribute('a_skinWeight', new THREE.BufferAttribute(new Float32Array(n * 4), 4))
+    geo.setAttribute(ATTRIBUTE.skinIndex, new THREE.BufferAttribute(new Float32Array(n * 4), 4))
+    geo.setAttribute(ATTRIBUTE.skinWeight, new THREE.BufferAttribute(new Float32Array(n * 4), 4))
   }
-  if (!md.attributes.in_COLOR0) {
+  if (!md.attributes[ATTRIBUTE.color]) {
     const c = new Float32Array(md.vertexCount * 4).fill(1)
-    geo.setAttribute('in_COLOR0', new THREE.BufferAttribute(c, 4))
+    geo.setAttribute(ATTRIBUTE.color, new THREE.BufferAttribute(c, 4))
   }
   for (let i = 0; i < 4; i++) {
-    const key = `in_TEXCOORD${i}`
+    const key = ATTRIBUTE.texcoord(i)
     if (!md.attributes[key]) {
       geo.setAttribute(
         key,
-        md.attributes.in_TEXCOORD0
-          ? geo.getAttribute('in_TEXCOORD0')
+        md.attributes[ATTRIBUTE.texcoord(0)]
+          ? geo.getAttribute(ATTRIBUTE.texcoord(0))
           : new THREE.BufferAttribute(new Float32Array(md.vertexCount * 2), 2),
       )
     }
@@ -459,7 +460,7 @@ type UvAttribute = ReturnType<THREE.BufferGeometry['getAttribute']>
  * axis, u' = u · s + o, as the shader computes it (`uv * _Xxx_ST.xy + _Xxx_ST.zw`, then the float offsets).
  */
 interface UvTransform {
-  /** which `in_TEXCOORD{n}` the vertex shader picks for this sample */
+  /** which UV set (`ATTRIBUTE.texcoord`) the vertex shader picks for this sample */
   set: number
   su: number
   ou: number
@@ -629,7 +630,7 @@ function readMeshUvEdges(model: MountedModel, file: string): Float32Array | null
         const part = passes.find((p) => p.material.uniforms[slot])
         const t = part ? slotUvTransform(slot, passValues(part)) : null
         if (!t) continue
-        const uv = geo.getAttribute(`in_TEXCOORD${t.set}`) ?? geo.getAttribute('in_TEXCOORD0')
+        const uv = geo.getAttribute(ATTRIBUTE.texcoord(t.set)) ?? geo.getAttribute(ATTRIBUTE.texcoord(0))
         if (!uv || drawn.some((d) => d.uv === uv && isSameUv(d.t, t))) continue
         drawn.push({ uv, t })
         const values = uv.array as ArrayLike<number>
