@@ -1,5 +1,6 @@
 import * as THREE from 'three'
-import { ShaderPropertyType, type ShaderPropertyDriver } from '../types'
+import { ShaderPropertyType } from '../types/model'
+import type { ShaderPropertyDriver } from '../types/model'
 import type { PropertyBlock } from './propertyBlock'
 
 const COLOR_ST = '_Col0Tex_ST'

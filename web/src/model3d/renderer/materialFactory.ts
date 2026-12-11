@@ -1,12 +1,5 @@
 import * as THREE from 'three'
-import type {
-  DecodedTextureBuffer,
-  MaterialData,
-  MaterialPassData,
-  PreparedShader,
-  TextureInfo,
-  UniformTypeInfo,
-} from '../types'
+import type { DecodedTextureBuffer, MaterialData, MaterialPassData, PreparedShader, TextureInfo, UniformTypeInfo } from '../types/model'
 
 function makeSolidTexture(
   r: number,

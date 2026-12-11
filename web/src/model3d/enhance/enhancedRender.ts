@@ -33,7 +33,7 @@
 import * as THREE from 'three'
 import type { MaterialUserData } from '../renderer/materialFactory'
 import { drawPartOf, type DrawPart } from '../renderer/drawPart'
-import type { EnhancedRenderSettings, ViewerExtension, ViewerFrameContext } from '../types'
+import type { EnhancedRenderSettings, ViewerExtension, ViewerFrameContext } from '../types/viewer'
 import { CASTER_FS, ENH_UNIFORMS, patchEnhancedShaders } from './enhancedShader'
 import { GROUND_REACH, GroundShadow, luminanceOf } from './groundShadow'
 import { FILTER_FS, OCCLUSION_FS, OCCLUSION_MAX_SLICES, SCREEN_VS, SURFACE_FS, TEMPORAL_FS } from './passShaders'

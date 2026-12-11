@@ -1,4 +1,4 @@
-import type { ModelViewParams } from '../types'
+import type { ModelViewParams } from '../types/viewer'
 
 export interface HomeViewerFraming {
   /** Where the game aims, in the model's own units */

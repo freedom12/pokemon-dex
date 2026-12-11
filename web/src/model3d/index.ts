@@ -14,22 +14,5 @@ export { decodeBounds, type ModelBounds } from './lineup/bounds'
 export { readModelFacts, type ModelFacts } from './modelFacts'
 
 // 页面和查看器之间传的数据：模型信息、取景提示、光照与视角、设置与状态
-export type {
-  AnimationItemInfo,
-  EnhancedRenderSettings,
-  ExpressionChannelInfo,
-  LightingSettings,
-  LoadedModelInfo,
-  ModelScaleMode,
-  ModelTextureInfo,
-  ModelViewKey,
-  ModelViewParams,
-  ModelViewPreset,
-  ViewerEngineOptions,
-  ViewerExtension,
-  ViewerFrameContext,
-  ViewerSettings,
-  ViewerState,
-  ViewerStatus,
-  ViewAxis,
-} from './types'
+export type { AnimationItemInfo, ExpressionChannelInfo } from './types/model'
+export type { EnhancedRenderSettings, LightingSettings, LoadedModelInfo, ModelScaleMode, ModelTextureInfo, ModelViewKey, ModelViewParams, ModelViewPreset, ViewerEngineOptions, ViewerExtension, ViewerFrameContext, ViewerSettings, ViewerState, ViewerStatus, ViewAxis } from './types/viewer'

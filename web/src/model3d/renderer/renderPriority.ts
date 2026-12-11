@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import type { TransparentClusterData } from '../types'
+import type { TransparentClusterData } from '../types/model'
 import type { RuntimeMesh } from './animationController'
 
 /** float.MaxValue, where the game starts its chain: the first renderer keeps its own distance */

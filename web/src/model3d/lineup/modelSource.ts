@@ -3,7 +3,7 @@
 // 解码一个模型要 100–700 ms，放在主线程上做会让运镜一顿一顿。构建和量包围盒都在 buildWorker.ts 里做，这里
 // 只管派活：同时构建的个数是线程数，排队的请求按紧急程度出队，同一个模型名同时只构建一次。
 
-import type { BuiltModel } from '../types'
+import type { BuiltModel } from '../types/model'
 
 /** 一个范围：包围盒的两个角，模型根节点空间，米 */
 export interface ModelExtent {

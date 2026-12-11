@@ -6,7 +6,7 @@
 // 从前这些查询挂在 `ModelAnimationController` 上，于是量一个模型的包围盒要先造一整套骨骼和 mixer
 // （见 lineup/measureModel.ts），后台线程里白建一遍。
 
-import type { AnimationItemInfo, ExpressionChannelInfo, ModelData } from './types'
+import type { AnimationItemInfo, ExpressionChannelInfo, ModelData } from './types/model'
 
 /** The only shader that discards everything below the model's origin */
 export const GROUND_CUT_SHADER = 'MT/GroundEffect1st'

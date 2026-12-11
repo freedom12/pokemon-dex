@@ -1,4 +1,4 @@
-import type { SerializedTypeInfo, UnityBundle, UnityPPtr } from '../types'
+import type { SerializedTypeInfo, UnityBundle, UnityPPtr } from '../types/unity'
 import { BinaryReader } from './binaryReader'
 import { readBundle } from './bundle'
 import { readTypeTree, readTypeTreeBlob } from './typeTree'

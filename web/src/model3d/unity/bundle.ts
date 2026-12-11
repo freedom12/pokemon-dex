@@ -1,4 +1,4 @@
-import type { UnityBundle, UnityBundleNode } from '../types'
+import type { UnityBundle, UnityBundleNode } from '../types/unity'
 import { BinaryReader, lz4Decompress } from './binaryReader'
 
 function decompressBlock(src: Uint8Array, size: number, comp: number): Uint8Array {

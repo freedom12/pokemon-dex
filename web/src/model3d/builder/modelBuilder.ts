@@ -1,30 +1,7 @@
 import { defaultTransport, type AssetTransport } from '../config'
 import { ASTC_FORMATS, decodeASTC } from '../texture/astc'
-import type {
-  AnimationData,
-  AnimationTrackData,
-  AnimatorLayerData,
-  AttributeRef,
-  BuildProblem,
-  BuiltModel,
-  CatalogModelEntry,
-  DecodedTextureBuffer,
-  MaterialData,
-  MaterialPassData,
-  MaterialTexSlot,
-  MeshData,
-  ModelData,
-  ModelNodeData,
-  SkinData,
-  SubmeshData,
-  TextureInfo,
-  TransparentClusterData,
-  UnityPPtr,
-  ShaderPropertyDriver,
-  ShaderVariantData,
-  ShaderVariantKey,
-  VisDriverData,
-} from '../types'
+import type { AnimationData, AnimationTrackData, AnimatorLayerData, AttributeRef, BuildProblem, BuiltModel, CatalogModelEntry, DecodedTextureBuffer, MaterialData, MaterialPassData, MaterialTexSlot, MeshData, ModelData, ModelNodeData, SkinData, SubmeshData, TextureInfo, TransparentClusterData, ShaderPropertyDriver, ShaderVariantData, ShaderVariantKey, VisDriverData } from '../types/model'
+import type { UnityPPtr } from '../types/unity'
 import { AssetEnv, CID, type SerializedObjectRef } from '../unity/serializedFile'
 import { decodeClip, type UnityAnimationClipAsset } from './clipDecoder'
 import {

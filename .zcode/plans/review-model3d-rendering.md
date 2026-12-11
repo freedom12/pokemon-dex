@@ -685,8 +685,19 @@ B 阶段新增单测 `src/model3d/__tests__/drawPart.test.ts`（3 组）：蒙�
 
 > 顺带解释一个"看起来坏了"的现象：详情页的四个角控制器在无头截图里是不可见的，因为 CSS 是 `@media (hover: hover)` 下默认 `opacity: 0; visibility: hidden`、鼠标移入才显形 —— 既有设计，不是这次改坏。
 
-### 下一步
+### 阶段 D（前两项已完成）
 
-- **D 阶段（高危，先量化）**：坐标镜像收归解码出口（可删掉 `shaderProperty.ts` 里的反解）、顶点属性名进契约、把 `ModelViewerEngine` 里取景/过渡那 250 行抽成独立对象、`types.ts` 三分。
-- 想留着当回归手段的话，这次那次无头冒烟脚本可以整理进 `scripts/`（现在是一次性的，跑完删了）。
+| 项 | 做法 | 验证 |
+|---|---|---|
+| **types.ts 三分** | `types/unity.ts`（Unity 反序列化 DTO）、`types/model.ts`（解码产物 + 动作表/表情通道）、`types/viewer.ts`（公共面，只有它 import three）。`types.ts` 已删；23 个文件的 import 按名字自动改写（模型侧从 `../types/model` 取，解码器一条不碰 viewer）。代价为零：全是类型搬运 | `typecheck`（三文件互不越界）、58 单测、eslint、`vite build`；`decode/index.ts` 现在只 `export type *` unity + model |
+| **取景/过渡抽出** | 新增 `renderer/viewDirector.ts` 的 `ViewDirector`：框架计算（三种缩放模式）、预置视角、俯仰限制、平滑过渡状态机、`viewKeyOf`。引擎从 665 行降到 581 行，只留"算框架 → 摆相机 → 设 near/far 与网格线 → 通知状态"这层接线 | 新增 `__tests__/viewDirector.test.ts` 6 组（原始模式的固定机位与注视点、自动模式按包围盒、摆位后报告得出预置视角、过渡先报目的地且路上相机在动、抓住相机就地结束、没有模型时不动）→ 58 个用例全过；无头 Chrome 复跑 `/dev/model`：三种缩放各截一张（`web/out/smoke/d1-d4`）、点轴转到侧视角有选中环（`d5`）、回默认视角（`d6`），0 未捕获异常 |
+
+### 阶段 D（剩下两项，需要专门的回归手段）
+
+| 项 | 为什么还没动 | 打算怎么做 |
+|---|---|---|
+| **顶点属性名进契约** | 收益集中在"改一处名字不用动三处"，但要同时改 `shaderPatcher` 的正则与 `meshDecoder` 的布局表，和下一项碰的是同一批代码，放在一起做省一次全量验证 | 新 `builder/vertexAttributes.ts`：名字常量 + `attributeLayout(name)`；`modelBuilder`、`modelRuntime.createMeshGeometry`、`animationController.measureBounds`、`shaderPatcher.injectSkinning` 全部改用它；再加一条单测断言名字清单与 `injectSkinning` 的产出对得上 |
+| **坐标镜像收归一处** | 它改的是"顶点/法线/切线/绑骨/动画平移/sortCenter 各在哪取负"这一整套，错了只在画面上体现（模型翻面、法线反动），必须逐通道比对 | 先建**基准快照**：用现在的代码解码 5 只真实模型（普通 / 地面剪切 / 超极巨化 / 雌性 / 多部件），把 `mountModel` 之后的运行时可测量抓成 JSON —— 节点 TRS、每条几何属性的内容哈希、蒙皮骨索引与逆矩阵、每条动作的关键帧值、`sortCenter`、透明簇顺序。重构后再抓一遍，逐项比对必须全等。快照脚本不进仓库（要联网取包），但可以留成 `scripts/snapshot-model.ts` 供以后用 |
+
+最后一件事：这次无头 Chrome 冒烟脚本是一次性的（跑完删了）。如果希望以后每轮都能"点一遍"，可以把它整理成 `scripts/smoke-e2e.ts`（复用 `render-size-video.ts` 的 CDP 客户端，跑三种页面 + 断言控制台无异常 + 存截图）。
 

@@ -18,4 +18,5 @@ export { readModelFacts, type ModelFacts } from '../modelFacts'
 export { decodeASTC, ASTC_FORMATS } from '../texture/astc'
 
 // 数据契约：解码交出来的形状（Unity 资产结构、模型数据、材质与动作）
-export type * from '../types'
+export type * from '../types/unity'
+export type * from '../types/model'

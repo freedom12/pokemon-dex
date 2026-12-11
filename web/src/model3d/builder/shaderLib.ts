@@ -1,5 +1,5 @@
 import { defaultTransport, type AssetTransport } from '../config'
-import type { ShaderPropDef, ShaderVariantData, ShaderVariantKey } from '../types'
+import type { ShaderPropDef, ShaderVariantData, ShaderVariantKey } from '../types/model'
 import { decodeUtf8, lz4Decompress } from '../unity/binaryReader'
 import { AssetEnv, CID } from '../unity/serializedFile'
 import { pathIdKey } from './math'

@@ -18,7 +18,7 @@ import {
   getModelViewerBaseUrl,
   type AssetTransport,
 } from '../config'
-import type { BuiltModel, CatalogModelEntry, ModelCatalog } from '../types'
+import type { BuiltModel, CatalogModelEntry, ModelCatalog } from '../types/model'
 
 /** 构建一个模型的结果：数据本身，和这一次构建花的时间（不含目录和着色器库） */
 export interface ModelBuild {

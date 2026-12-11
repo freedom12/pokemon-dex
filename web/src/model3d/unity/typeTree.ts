@@ -1,4 +1,4 @@
-import type { TypeTreeNode } from '../types'
+import type { TypeTreeNode } from '../types/unity'
 import { BinaryReader, decodeUtf8 } from './binaryReader'
 import { COMMON_STRINGS } from './commonStrings'
 

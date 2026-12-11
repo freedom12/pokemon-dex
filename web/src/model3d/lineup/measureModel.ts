@@ -7,7 +7,7 @@
 
 import { clipExtent, createPoseRig } from '../renderer/modelRuntime'
 import type * as THREE from 'three'
-import type { BuiltModel } from '../types'
+import type { BuiltModel } from '../types/model'
 import { readModelFacts, ROAR_STATE, SPECIAL_STATE } from '../modelFacts'
 import type { LineupModelData, ModelExtent } from './modelSource'
 

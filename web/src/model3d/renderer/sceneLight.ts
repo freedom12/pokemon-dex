@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import type { LightingSettings } from '../types'
+import type { LightingSettings } from '../types/viewer'
 
 /** The viewer's light without settings: the game's direction and shader globals; following the camera is opt-in */
 export const DEFAULT_LIGHTING: LightingSettings = {

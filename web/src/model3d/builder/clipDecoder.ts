@@ -1,4 +1,4 @@
-import type { AnimationEventData } from '../types'
+import type { AnimationEventData } from '../types/model'
 import { convQuat, eulerToQuat, type Quat } from './math'
 
 export interface UnityAnimationClipAsset {

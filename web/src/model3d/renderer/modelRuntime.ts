@@ -9,15 +9,8 @@
 // 模型的画法只有这一份。
 
 import * as THREE from 'three'
-import type {
-  BuiltModel,
-  MeshData,
-  ModelData,
-  ModelTextureInfo,
-  PreparedShader,
-  ShaderVariantKey,
-  TextureInfo,
-} from '../types'
+import type { BuiltModel, MeshData, ModelData, PreparedShader, ShaderVariantKey, TextureInfo } from '../types/model'
+import type { ModelTextureInfo } from '../types/viewer'
 import { readModelFacts, type ModelFacts } from '../modelFacts'
 import {
   buildThreeClip,

@@ -1,4 +1,4 @@
-import type { PreparedShader, ShaderVariantData, UniformTypeInfo } from '../types'
+import type { PreparedShader, ShaderVariantData, UniformTypeInfo } from '../types/model'
 
 function parseUniformTypes(src: string, out: Record<string, UniformTypeInfo>): void {
   const re = /uniform\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+(\w+)\s*(\[\s*\d+\s*\])?\s*;/g

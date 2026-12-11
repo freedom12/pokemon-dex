@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { GROUND_CUT_SHADER, readModelFacts } from '../modelFacts'
-import type { AnimationData, MaterialData, ModelData } from '../types'
+import type { AnimationData, MaterialData, ModelData } from '../types/model'
 
 const animation = (name: string, state: string, duration: number, loop: boolean): AnimationData => ({
   name,

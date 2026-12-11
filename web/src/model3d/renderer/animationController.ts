@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import type { AnimationData, AnimationEventData, MeshData, ModelData, SubmeshData } from '../types'
+import type { AnimationData, AnimationEventData, MeshData, ModelData, SubmeshData } from '../types/model'
 import type { DrawPart, PartUploadState } from './drawPart'
 import type { PropertyBlock } from './propertyBlock'
 import { applyShaderProperty } from './shaderProperty'
