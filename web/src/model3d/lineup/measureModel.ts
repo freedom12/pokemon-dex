@@ -1,19 +1,15 @@
 // ─── 量一个构建好的模型：待机全程的包围盒，和吼叫的动作 ────────────────────────
 //
 // 后台线程（buildWorker.ts）和构建阶段的脚本（scripts/build-model-bounds.ts）用的都是这一段，量出来的数才一样。
+//
+// "哪个动作是吼叫""默认动作是哪个""有没有被地面切掉"是模型数据本身的事实，从 `modelFacts` 问，不用造骨骼；
+// 造 pose rig 只为量包围盒这件事。
 
-import { clipExtent, createPoseRig, GROUND_CUT_SHADER } from '../renderer/modelRuntime'
+import { clipExtent, createPoseRig } from '../renderer/modelRuntime'
 import type * as THREE from 'three'
 import type { BuiltModel } from '../types'
+import { readModelFacts, ROAR_STATE, SPECIAL_STATE } from '../modelFacts'
 import type { LineupModelData, ModelExtent } from './modelSource'
-
-/**
- * 基础层里游戏给宝可梦的叫声用的状态。dex 用到的 1532 个非异色模型里 1258 个有它（时长 1.3–3.7 秒），其余
- * 只有待机和两个攻击动作（2026-12-10 扫描全部模型的结果）。
- */
-const ROAR_STATE = 'ba02_roar01'
-/** 没有叫声的那些改用特殊攻击的动作：上面那 274 个都有它（时长 1.7–4 秒，不循环） */
-const SPECIAL_STATE = 'ba21_tokusyu01'
 
 /**
  * 待机与吼叫两个动作全程的包围盒：吼叫的序号取自基础层里叫 `ROAR_STATE` 的状态，没有的话用特殊攻击的那个，
@@ -21,19 +17,17 @@ const SPECIAL_STATE = 'ba21_tokusyu01'
  * 看不见，不算在里面
  */
 export function measureModel(built: BuiltModel): LineupModelData {
-  const { anim } = createPoseRig(built)
-  const defaultClip = anim.getDefaultClipIndex()
-  const base = anim.model.layers.find((layer) => layer.index === 0)
-  const pick = (state: string): number => base?.states.find((s) => s.name === state)?.clip ?? -1
-  const roar = pick(ROAR_STATE)
-  const special = roar >= 0 ? -1 : pick(SPECIAL_STATE)
-  const cut = anim.model.materials.some((m) => m.shaderName === GROUND_CUT_SHADER)
+  const facts = readModelFacts(built.model)
+  const rig = createPoseRig(built)
+  const roar = facts.clipOfState(ROAR_STATE)
+  const special = roar >= 0 ? -1 : facts.clipOfState(SPECIAL_STATE)
+  const cut = facts.cutAtGround
   return {
     built,
-    idle: extentOf(clipExtent(anim, defaultClip), cut),
+    idle: extentOf(clipExtent(rig.anim, facts.defaultClip), cut),
     roar:
       roar >= 0
-        ? { clip: roar, extent: extentOf(clipExtent(anim, roar), cut) }
+        ? { clip: roar, extent: extentOf(clipExtent(rig.anim, roar), cut) }
         : special >= 0
           ? { clip: special, extent: null }
           : null,

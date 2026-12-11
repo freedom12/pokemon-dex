@@ -17,8 +17,9 @@
 // 也不会因为坐标太大而抖动。
 
 import * as THREE from 'three'
-import { compareTransparent, ModelEnvironment, updateTransparentOrder } from '../renderer/modelRuntime'
-import { DEFAULT_LIGHTING } from '../renderer/sceneLight'
+import type { MountedModel } from '../renderer/modelRuntime'
+import { RenderSurface } from '../renderer/renderSurface'
+import { DEFAULT_LIGHTING, type SceneLight } from '../renderer/sceneLight'
 import { EnhancedRender } from '../enhance/enhancedRender'
 import { Dolly } from './dolly'
 import { FloorLabel } from './floorLabel'
@@ -56,24 +57,25 @@ const REBASE_AT = 200
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
 
 export class LineupScene {
-  private readonly canvas: HTMLCanvasElement
+  /** 渲染器、场景、相机、循环和它们的不变量（见 renderSurface.ts） */
+  private readonly surface: RenderSurface
+  // 下面几个是 surface 的部件，借出来让这个类的其余部分不必到处写 this.surface.*
   private readonly renderer: THREE.WebGLRenderer
-  private readonly scene = new THREE.Scene()
+  private readonly scene: THREE.Scene
+  private readonly camera: THREE.PerspectiveCamera
+  private readonly light: SceneLight
   /** 模型都挂在它里面（队伍往这里加，放掉时摘下来）：增强渲染也把它当根节点 */
   private readonly holder = new THREE.Group()
   private enhance: EnhancedRender | null = null
-  /** 上一帧有几个模型：变了就让增强渲染重新收一遍 */
-  private holdCount = -1
-  private readonly camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 300)
-  private readonly environment = new ModelEnvironment()
+  /** 舞台版本：场上的模型集合变一次加一（见 `stageVersion()`） */
+  private stage = 0
+  /** 上一版舞台上挂着的模型根节点：和它比得出集合换没换 */
+  private readonly stageRoots: THREE.Object3D[] = []
   private readonly room = new GridRoom()
   private readonly row: Row
   private readonly floorLabel: FloorLabel
-  private readonly resizeObserver: ResizeObserver
-  private readonly timer = new THREE.Timer()
   private readonly progressListeners = new Set<(progress: LineupProgress) => void>()
   private lastProgress: LineupProgress | null = null
-  private rafId = 0
   private disposed = false
 
   private readonly dolly = new Dolly()
@@ -85,42 +87,22 @@ export class LineupScene {
   private readonly roars = new RoarClock()
   private playing = true
   private speed = 1
-  /** 导出视频：不自己走 rAF，每一帧由 `advance` 按固定的步长推 */
-  private manual = false
 
   constructor(canvas: HTMLCanvasElement, options: LineupSceneOptions = {}) {
-    this.canvas = canvas
-    // Unity shaders already operate in linear space and encode sRGB at fragment exit
-    THREE.ColorManagement.enabled = false
-    const gl = canvas.getContext('webgl2', {
-      alpha: false,
-      antialias: true,
-      stencil: true,
-      preserveDrawingBuffer: true,
-    })
-    if (!gl) {
-      throw new Error('WebGL2 is not supported in this browser')
-    }
-    this.renderer = new THREE.WebGLRenderer({
+    this.surface = new RenderSurface({
       canvas,
-      context: gl,
-      antialias: true,
-      stencil: true,
-      preserveDrawingBuffer: true,
+      fov: FOV,
+      near: 0.05,
+      far: 300,
+      backgroundColor: new THREE.Color(ROOM_COLOURS.paper.x, ROOM_COLOURS.paper.y, ROOM_COLOURS.paper.z),
     })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
-    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace
-    this.renderer.setClearColor(new THREE.Color(ROOM_COLOURS.paper.x, ROOM_COLOURS.paper.y, ROOM_COLOURS.paper.z))
+    this.renderer = this.surface.renderer
+    this.scene = this.surface.scene
+    this.camera = this.surface.camera
+    this.light = this.surface.environment.light
 
-    this.environment.light.apply(DEFAULT_LIGHTING)
+    this.light.apply(DEFAULT_LIGHTING)
     this.scene.add(this.room.surface)
-    // Unity-style transparent draw sorting over every model of the row
-    this.scene.onBeforeRender = () => {
-      for (const stop of this.row.mounted) {
-        if (stop.shown) updateTransparentOrder(stop.shown.mounted, this.camera)
-      }
-    }
-    this.renderer.setTransparentSort(compareTransparent)
     this.floorLabel = new FloorLabel(this.scene, canvas, this.renderer.capabilities.getMaxAnisotropy())
 
     this.scene.add(this.holder)
@@ -129,21 +111,28 @@ export class LineupScene {
       scene: this.scene,
       models: this.holder,
       camera: this.camera,
-      environment: this.environment,
+      environment: this.surface.environment,
       renderer: this.renderer,
       floorDepth: FLOOR_DEPTH,
       onChange: () => {
         this.dirty = true
       },
     })
-    this.timer.connect(document)
-
-    const parent = canvas.parentElement ?? canvas
-    this.resizeObserver = new ResizeObserver(() => this.resize())
-    this.resizeObserver.observe(parent)
-    this.resize()
+    // 透明排序每帧按"场上挂着的模型"算距离：
+    // Unity-style transparent draw sorting over every model of the row
+    this.surface.trackModels(() => this.shownModels())
+    // 画面的宽高比变了：装得下一只宝可梦要的画面高度也跟着变
+    this.surface.onResize(() => this.row.setAspect(this.camera.aspect))
+    this.row.setAspect(this.camera.aspect)
     this.applyPose()
-    this.rafId = requestAnimationFrame(this.tick)
+    this.surface.start((dt, draw) => this.frame(dt, draw))
+  }
+
+  /** 场上挂着的模型（透明排序用） */
+  private *shownModels(): Generator<MountedModel> {
+    for (const stop of this.row.mounted) {
+      if (stop.shown) yield stop.shown.mounted
+    }
   }
 
   // ─── 给页面的接口 ───────────────────────────────────────────────────────────
@@ -208,8 +197,7 @@ export class LineupScene {
    * 同一段输入每次跑出来的帧是一样的
    */
   setManual(manual: boolean): void {
-    this.manual = manual
-    if (manual) cancelAnimationFrame(this.rafId)
+    this.surface.setManual(manual)
   }
 
   /**
@@ -218,7 +206,7 @@ export class LineupScene {
    */
   advance(dt: number, draw = true): void {
     if (this.disposed) return
-    this.frame(dt, draw)
+    this.surface.advance(dt, draw)
   }
 
   /** 增强渲染：阴影、高光、边缘光、遮蔽（模型查看页的那一套）。模型是这个场景的，阴影按整条队伍近似 */
@@ -226,8 +214,6 @@ export class LineupScene {
     if (enabled) {
       if (!this.enhance) this.enhance = new EnhancedRender()
       this.enhance.configure({ enabled: true })
-      // 下一帧换一个根，强制重新挂载
-      this.holdCount = -1
     } else {
       this.enhance?.configure({ enabled: false })
     }
@@ -281,31 +267,19 @@ export class LineupScene {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    cancelAnimationFrame(this.rafId)
-    this.timer.dispose()
-    this.resizeObserver.disconnect()
     this.enhance?.dispose()
     this.row.dispose()
     this.floorLabel.dispose()
     this.progressListeners.clear()
     this.room.dispose()
-    this.environment.dispose()
-    this.renderer.dispose()
+    // 渲染器、环境、循环和尺寸监听都归 surface
+    this.surface.dispose()
   }
 
   // ─── 每一帧 ─────────────────────────────────────────────────────────────────
 
-  private readonly tick = (timestamp: number): void => {
-    if (this.disposed || this.manual) return
-    this.timer.update(timestamp)
-    this.frame(Math.max(0, Math.min(this.timer.getDelta(), 0.1)))
-    this.rafId = requestAnimationFrame(this.tick)
-  }
-
-  /** 走一帧：`dt` 是这一帧的时长（秒）；`draw` 为 false 时不渲染 */
+  /** 走一帧：`dt` 是这一帧的时长（秒）；`draw` 为 false 时不渲染。时钟由 surface 推进 */
   private frame(dt: number, draw = true): void {
-    // 暂停时着色器里的火苗、烟照常流动
-    this.environment.light.time += dt
     if (this.dirty) this.retrack()
     this.dolly.advance(dt, this.track, this.halt(), this.playing)
     const x = this.dolly.x
@@ -336,21 +310,43 @@ export class LineupScene {
   private enhanceFrame(): void {
     const enhance = this.enhance
     if (!enhance) return
-    // 模型集合变了：让增强渲染重新收一遍，新挂上的模型才会换上增强材质
-    if (this.holder.children.length !== this.holdCount) {
-      this.holdCount = this.holder.children.length
-      enhance.remount()
-    }
     enhance.beforeFrame({
       renderer: this.renderer,
       scene: this.scene,
       camera: this.camera,
       root: this.holder,
+      // 场上的模型集合变了（多的、少的、换了某一只）：舞台版本加一，扩展据此重新收一遍部件
+      stageVersion: this.stageVersion(),
       bounds: this.mountedBounds(),
-      lightDir: this.environment.light.worldDir,
+      lightDir: this.light.worldDir,
       // 地面阴影落在镜头正下方：整条队伍共用一块，避免每只都画一块
       ground: new THREE.Vector3(this.dolly.x - this.row.shift, 0, this.dolly.push),
     })
+  }
+
+  /**
+   * 舞台的版本：场上挂着的模型的根节点，和上次比变了就加一。看的是身份而不是数量 ——
+   * 数量不变但换了某一只（一只放掉、另一只挂上）也要让增强渲染重收
+   */
+  private stageVersion(): number {
+    const roots = this.stageRoots
+    let n = 0
+    for (const stop of this.row.mounted) {
+      if (!stop.shown) continue
+      if (roots[n] !== stop.shown.mounted.root) {
+        roots.length = 0
+        for (const other of this.row.mounted) {
+          if (other.shown) roots.push(other.shown.mounted.root)
+        }
+        return ++this.stage
+      }
+      n++
+    }
+    if (roots.length !== n) {
+      roots.length = n
+      return ++this.stage
+    }
+    return this.stage
   }
 
   /** 挂着的那几只合起来的包围盒：增强渲染的阴影相机按它铺 */
@@ -414,7 +410,7 @@ export class LineupScene {
   // ─── 画面 ───────────────────────────────────────────────────────────────────
 
   private applyPose(): void {
-    this.environment.light.update(this.camera)
+    this.light.update(this.camera)
     const view = this.dolly.height
     const push = this.dolly.push
     // 镜头平视，正对队伍
@@ -434,17 +430,6 @@ export class LineupScene {
       WALL_DISTANCE,
       this.camera.position.y + toWall * halfTan * 1.3 + 5,
     )
-  }
-
-  private resize(): void {
-    if (this.disposed) return
-    const rect = (this.canvas.parentElement ?? this.canvas).getBoundingClientRect()
-    const width = Math.max(1, Math.floor(rect.width))
-    const height = Math.max(1, Math.floor(rect.height))
-    this.renderer.setSize(width, height, false)
-    this.camera.aspect = width / height
-    // 画面的宽高比变了：装得下一只宝可梦要的画面高度也跟着变
-    this.row.setAspect(width / height)
   }
 
   private notify(): void {

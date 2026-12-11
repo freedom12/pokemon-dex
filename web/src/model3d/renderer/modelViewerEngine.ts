@@ -1,10 +1,10 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { buildModel } from '../builder/modelBuilder'
-import { findCatalogModel, loadSharedShaderLib } from '../catalog'
-import { getBundlesBaseUrl } from '../config'
+import { ModelLibrary } from '../assets/library'
+import { DEFAULT_ENHANCED_RENDER_SETTINGS, EnhancedRender } from '../enhance/enhancedRender'
 import type {
   BuiltModel,
+  EnhancedRenderSettings,
   LightingSettings,
   LoadedModelInfo,
   ModelScaleMode,
@@ -14,26 +14,21 @@ import type {
   ViewerEngineOptions,
   ViewerExtension,
   ViewerFrameContext,
+  ViewerSettings,
+  ViewerState,
+  ViewerStatus,
+  ViewAxis,
 } from '../types'
-import {
-  compareTransparent,
-  createMeshUvEdgesReader,
-  disposeModel,
-  GROUND_CUT_SHADER,
-  ModelEnvironment,
-  type MountedModel,
-  mountModel,
-  updateTransparentOrder,
-} from './modelRuntime'
+import { createMeshUvEdgesReader, disposeModel, type MountedModel, mountInto } from './modelRuntime'
+import { RenderSurface } from './renderSurface'
 import { homeViewerFraming } from './homeViewerFraming'
-import { DEFAULT_LIGHTING } from './sceneLight'
+import { DEFAULT_LIGHTING, type SceneLight } from './sceneLight'
 
 /** The model on show, with what the viewer frames and draws it by */
 interface ActiveModelRuntime extends MountedModel {
   /** Extent over the whole default clip, measured once so the default camera never depends on the current frame */
   bounds: THREE.Box3
-  /** The model's shader discards everything below its origin (MT/GroundEffect1st), so its bounds count an invisible part */
-  cutAtGround: boolean
+  /** The model's default camera hints from the game's master data; null when the entry has none */
   view: ModelViewParams | null
 }
 
@@ -61,11 +56,19 @@ interface ViewGlide {
   duration: number
   /** the game's pitch limits, set aside for the glide, go back when it arrives */
   restoreLimits: boolean
+  /** 这一趟要去的视角：路上就算相机不在任何一个标准视角上，报告的也是它（高亮不闪） */
+  toKey: ModelViewKey | null
 }
 
 const IDENT_QUAT = new THREE.Quaternion()
 const DEFAULT_VIEW_DIRECTION = new THREE.Vector3(0.35, 0.22, 1).normalize()
 const FRAME_MARGIN = 1.08
+/** 视角坐标系的那三条轴：模型空间的 +X（它的左侧）、+Y（上）、+Z（正面） */
+const VIEW_AXES: { key: ModelViewPreset; dir: THREE.Vector3 }[] = [
+  { key: 'side', dir: new THREE.Vector3(1, 0, 0) },
+  { key: 'top', dir: new THREE.Vector3(0, 1, 0) },
+  { key: 'front', dir: new THREE.Vector3(0, 0, 1) },
+]
 /**
  * The view of the `original` scale mode, the same for every model. The models are authored in metres (a 0.6 m
  * Charmander is 0.59 units tall), so one fixed view shows how they really compare: it is 2 m tall and reaches 0.2 m
@@ -85,33 +88,48 @@ const VIEW_DIRECTIONS: Record<ModelViewPreset, THREE.Vector3> = {
 }
 
 export class ModelViewerEngine {
-  private readonly canvas: HTMLCanvasElement
-  private readonly baseUrl?: string
-  private readonly viewDirection: THREE.Vector3
+  /** 渲染器、场景、相机、循环和它们的不变量（见 renderSurface.ts） */
+  private readonly surface: RenderSurface
+  /** 模型从哪来：目录、共享着色器库、构建；一个查看器一个 */
+  private readonly library: ModelLibrary
+  // 下面几个是 surface 的部件，借出来让这个类的其余部分不必到处写 this.surface.*
   private readonly renderer: THREE.WebGLRenderer
   private readonly scene: THREE.Scene
   private readonly camera: THREE.PerspectiveCamera
+  /** the light and clock every model of this viewer is drawn with */
+  private readonly light: SceneLight
+  private readonly viewDirection: THREE.Vector3
   private readonly controls: OrbitControls
   private readonly grid: THREE.GridHelper
-  /** the light, clock, fallback textures and shader programs every model of this viewer is drawn with */
-  private readonly environment = new ModelEnvironment()
-  private readonly resizeObserver: ResizeObserver
-  private readonly timer = new THREE.Timer()
+  /** 由引擎持有的增强渲染：页面给设置，不碰它的生命周期 */
+  private readonly enhance: EnhancedRender | null
 
   private readonly tmpRootQuat = new THREE.Quaternion()
   private readonly tmpCamQuat = new THREE.Quaternion()
   private readonly tmpGlideQuat = new THREE.Quaternion()
   private readonly tmpGlideDir = new THREE.Vector3()
+  private readonly tmpViewDir = new THREE.Vector3()
+  private readonly tmpAxis = new THREE.Vector3()
+  /** `axesInView()` 的返回：每帧填同一批对象，免得每帧分配 */
+  private readonly viewAxes: ViewAxis[] = VIEW_AXES.map(({ key }) => ({ key, x: 0, y: 0, depth: 0 }))
   private readonly frameListeners = new Set<() => void>()
+  /** 状态变了要通知谁（`onStateChange`） */
+  private readonly stateListeners = new Set<(state: ViewerState) => void>()
   private glide: ViewGlide | null = null
 
   private lightingSettings: LightingSettings
   private scaleMode: ModelScaleMode
   private autoRotate: boolean
   private current: ActiveModelRuntime | null = null
+  private modelInfo: LoadedModelInfo | null = null
+  /** 舞台上可画的东西变过几次（`ViewerFrameContext.stageVersion`） */
+  private stageVersion = 0
+  private status: ViewerStatus = 'idle'
+  private error: string | null = null
+  /** 上一次通知出去的视角，用来判断要不要为相机转动再通知一次 */
+  private lastViewKey: ModelViewKey | null = null
   private skelHelper: THREE.SkeletonHelper | null = null
   private showSkeleton = false
-  private rafId = 0
   private disposed = false
   private loadToken = 0
   private activeAbort: AbortController | null = null
@@ -121,8 +139,14 @@ export class ModelViewerEngine {
   private readonly frameContext: ViewerFrameContext
 
   constructor(canvas: HTMLCanvasElement, options: ViewerEngineOptions = {}) {
-    this.canvas = canvas
-    this.baseUrl = options.baseUrl
+    this.library = new ModelLibrary({ baseUrl: options.baseUrl })
+    this.surface = new RenderSurface({ canvas, backgroundColor: options.backgroundColor })
+    this.renderer = this.surface.renderer
+    this.scene = this.surface.scene
+    this.camera = this.surface.camera
+    this.light = this.surface.environment.light
+    this.camera.position.set(0, 1, 4)
+
     this.viewDirection = options.viewDirection
       ? new THREE.Vector3().fromArray(options.viewDirection).normalize()
       : DEFAULT_VIEW_DIRECTION
@@ -131,43 +155,18 @@ export class ModelViewerEngine {
     this.onError = options.onError
     this.lightingSettings = { ...DEFAULT_LIGHTING, ...options.lighting }
 
-    // Unity shaders already operate in linear space and encode sRGB at fragment exit
-    THREE.ColorManagement.enabled = false
-
-    // Opaque WebGL2 back buffer with stencil (matches Unity swap chain and fire/smoke stencil passes)
-    const gl = canvas.getContext('webgl2', {
-      alpha: false,
-      antialias: true,
-      stencil: true,
-      preserveDrawingBuffer: true,
-    })
-    if (!gl) {
-      throw new Error('WebGL2 is not supported in this browser')
-    }
-
-    this.renderer = new THREE.WebGLRenderer({
-      canvas,
-      context: gl,
-      antialias: true,
-      stencil: true,
-      preserveDrawingBuffer: true,
-    })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
-    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace
-    this.renderer.setClearColor(options.backgroundColor ?? '#1b2438')
-
-    this.scene = new THREE.Scene()
-    this.camera = new THREE.PerspectiveCamera(30, 1, 0.01, 1000)
-    this.camera.position.set(0, 1, 4)
-
-    this.extension = options.extension
+    // 增强渲染由引擎构造和释放：页面只给设置
+    this.enhance = options.enhanced ? new EnhancedRender() : null
+    if (this.enhance && options.enhanced) this.enhance.configure(options.enhanced)
+    this.extension = options.extension ?? this.enhance ?? undefined
     this.frameContext = {
       renderer: this.renderer,
       scene: this.scene,
       camera: this.camera,
       root: null,
+      stageVersion: 0,
       bounds: new THREE.Box3(),
-      lightDir: this.environment.light.worldDir,
+      lightDir: this.light.worldDir,
       ground: new THREE.Vector3(),
     }
 
@@ -176,36 +175,22 @@ export class ModelViewerEngine {
     this.controls.dampingFactor = 0.08
     // taking hold of the camera ends a view change on its way
     this.controls.addEventListener('start', this.stopGlide)
+    // 相机转到某个标准视角上（或者转开）时通知一次，页面据此高亮
+    this.controls.addEventListener('change', this.onControlsChange)
 
     this.grid = new THREE.GridHelper(4, 16, 0x4d6285, 0x2c3a54)
     this.grid.visible = options.showGrid ?? false
     this.scene.add(this.grid)
 
-    // Unity-style transparent draw sorting: render queue, then far to near by the distances RenderPriority assigns
-    this.scene.onBeforeRender = (_r, _s, cam) => {
-      if (this.current) updateTransparentOrder(this.current, cam)
-    }
-    this.renderer.setTransparentSort(compareTransparent)
+    // 场上有谁：透明排序每帧按它算距离
+    this.surface.trackModels(() => (this.current ? [this.current] : []))
 
     this.applyLightingSettings(this.lightingSettings)
-    this.timer.connect(document)
-
-    const parent = canvas.parentElement ?? canvas
-    this.resizeObserver = new ResizeObserver(() => this.resize())
-    this.resizeObserver.observe(parent)
-    this.resize()
-    this.startLoop()
+    this.surface.start((dt) => this.tick(dt))
   }
 
   resize(): void {
-    if (this.disposed) return
-    const target = this.canvas.parentElement ?? this.canvas
-    const rect = target.getBoundingClientRect()
-    const width = Math.max(1, Math.floor(rect.width))
-    const height = Math.max(1, Math.floor(rect.height))
-    this.renderer.setSize(width, height, false)
-    this.camera.aspect = width / height
-    this.camera.updateProjectionMatrix()
+    this.surface.resize()
   }
 
   /**
@@ -223,26 +208,25 @@ export class ModelViewerEngine {
     this.activeAbort?.abort()
     const abort = new AbortController()
     this.activeAbort = abort
+    this.status = 'loading'
+    this.error = null
+    this.emitState()
 
     try {
-      const entry = await findCatalogModel(modelName, this.baseUrl)
+      // 目录、着色器库、构建的顺序都在库里；作废由上面的加载序号管
+      const { built, buildTimeMs } = await this.library.load(modelName, { signal: abort.signal })
+      // 被后面那次加载取代了：状态归它管，这里什么都不动
       if (this.disposed || token !== this.loadToken) return null
-      if (!entry) {
-        throw new Error(`Model "${modelName}" was not found in remote catalog`)
-      }
-
-      const shaderLib = await loadSharedShaderLib(this.baseUrl)
-      if (this.disposed || token !== this.loadToken) return null
-
-      const t0 = performance.now()
-      const built = await buildModel(entry, getBundlesBaseUrl(this.baseUrl), shaderLib, abort.signal)
-      if (this.disposed || token !== this.loadToken) return null
-
-      const loadTimeMs = performance.now() - t0
-      return this.mountBuiltModel(built, loadTimeMs, view, keepOrientation)
+      const info = this.mountBuiltModel(built, buildTimeMs, view, keepOrientation)
+      this.status = 'ready'
+      this.emitState()
+      return info
     } catch (err) {
       if (abort.signal.aborted || this.disposed || token !== this.loadToken) return null
       const error = err instanceof Error ? err : new Error(String(err))
+      this.status = 'error'
+      this.error = error.message
+      this.emitState()
       this.onError?.(error)
       throw error
     }
@@ -255,23 +239,26 @@ export class ModelViewerEngine {
     keepOrientation = false,
   ): LoadedModelInfo {
     const hadModel = this.current !== null
-    const model = mountModel(built, this.environment)
-    const { anim } = model
-
+    // 旧模型先撤掉再挂新的：同一时刻只有一份几何和贴图在显存里
     this.clearModel()
-    this.scene.add(model.root)
+    const model = mountInto({
+      built,
+      env: this.surface.environment,
+      parent: this.scene,
+      preload: { renderer: this.renderer, scene: this.scene, camera: this.camera },
+    })
+    const { anim, facts } = model
 
-    const defaultClipIndex = anim.getDefaultClipIndex()
-    anim.playClip(defaultClipIndex)
+    const defaultClipIndex = facts.defaultClip
     // the default camera frames the whole default clip, so resetting it gives the same view at any frame
     const bounds = anim.sampleClipBounds()
     const runtime: ActiveModelRuntime = {
       ...model,
       bounds,
-      cutAtGround: model.anim.model.materials.some((m) => m.shaderName === GROUND_CUT_SHADER),
       view,
     }
     this.current = runtime
+    this.stageVersion++
     if (keepOrientation && hadModel) this.frameKeepingOrientation()
     else this.frameModel()
 
@@ -281,19 +268,22 @@ export class ModelViewerEngine {
     this.scene.add(this.skelHelper)
 
     const uvEdges = createMeshUvEdgesReader(runtime)
-    return {
+    const info: LoadedModelInfo = {
       name: model.name,
       tris: model.tris,
       meshCount: model.anim.model.meshes.length,
       materialCount: model.anim.model.materials.length,
       loadTimeMs,
-      animations: anim.getOrderedAnimations(),
+      animations: facts.clips,
       defaultClipIndex,
-      expressions: anim.getExpressionChannels(),
+      expressions: facts.expressions,
       textures: model.textures,
       // the layout is the one on show only while this model is
       meshUvEdges: (textureIndex) => (this.current === runtime ? uvEdges(textureIndex) : null),
+      problems: built.problems,
     }
+    this.modelInfo = info
+    return info
   }
 
   clearModel(): void {
@@ -306,6 +296,9 @@ export class ModelViewerEngine {
       this.skelHelper = null
     }
     this.current = null
+    this.modelInfo = null
+    this.stageVersion++
+    this.emitState()
   }
 
   /**
@@ -315,6 +308,67 @@ export class ModelViewerEngine {
    */
   frameModel(glide = false): void {
     this.aim(this.viewDirection, false, glide)
+  }
+
+  // ─── 状态：设置推给引擎，引擎回报状态 ────────────────────────────────────────
+
+  /** 当前的设置与状态（一份快照） */
+  getState(): ViewerState {
+    const c = this.current
+    return {
+      playing: c?.anim.playing ?? true,
+      speed: c?.anim.speed ?? 1,
+      clipIndex: c?.anim.clipIndex ?? -1,
+      looping: c?.anim.looping ?? true,
+      autoRotate: this.autoRotate,
+      showGrid: this.grid.visible,
+      showSkeleton: this.showSkeleton,
+      scaleMode: this.scaleMode,
+      visibilityGroup: c?.anim.visibilityGroupIndex ?? 0,
+      lighting: { ...this.lightingSettings },
+      enhanced: this.enhance?.getSettings() ?? { ...DEFAULT_ENHANCED_RENDER_SETTINGS },
+      status: this.status,
+      error: this.error,
+      viewKey: this.reportedViewKey(),
+      model: this.modelInfo,
+    }
+  }
+
+  /**
+   * 把设置推给引擎：逐项判断要不要真的动手（幂等），所以页面可以每次变化都整份推一遍。
+   * `keepOrientation` 管换缩放模式时相机是从当前角度过去还是回默认视角 —— 那要页面才知道。
+   */
+  apply(patch: Partial<ViewerSettings>, options: { keepOrientation?: boolean } = {}): void {
+    const c = this.current
+    if (patch.scaleMode !== undefined && patch.scaleMode !== this.scaleMode) {
+      this.setScaleMode(patch.scaleMode, options.keepOrientation ?? false)
+    }
+    if (patch.autoRotate !== undefined) this.setAutoRotate(patch.autoRotate)
+    if (patch.showGrid !== undefined) this.setShowGrid(patch.showGrid)
+    if (patch.showSkeleton !== undefined) this.setShowSkeleton(patch.showSkeleton)
+    if (patch.lighting) this.applyLightingSettings(patch.lighting)
+    if (patch.enhanced) this.setEnhanced(patch.enhanced)
+    if (!c) return
+    if (patch.playing !== undefined) this.setPlaying(patch.playing)
+    if (patch.speed !== undefined) this.setSpeed(patch.speed)
+    if (patch.looping !== undefined) this.setLooping(patch.looping)
+    if (patch.visibilityGroup !== undefined) this.setVisibilityGroup(patch.visibilityGroup)
+    if (patch.clipIndex !== undefined) this.playClip(patch.clipIndex)
+  }
+
+  /** 状态变了就调 `fn`；订阅时先给一份当前的。返回退订 */
+  onStateChange(fn: (state: ViewerState) => void): () => void {
+    this.stateListeners.add(fn)
+    fn(this.getState())
+    return () => {
+      this.stateListeners.delete(fn)
+    }
+  }
+
+  private emitState(): void {
+    const state = this.getState()
+    this.lastViewKey = state.viewKey
+    for (const fn of this.stateListeners) fn(state)
   }
 
   /**
@@ -329,12 +383,29 @@ export class ModelViewerEngine {
 
   /** Which standard view the camera is on: the default view or one of the presets; null when it was turned away from all of them */
   currentViewKey(): ModelViewKey | null {
-    const direction = this.camera.position.clone().sub(this.controls.target).normalize()
+    return this.viewKeyOf(this.tmpViewDir.copy(this.camera.position).sub(this.controls.target).normalize())
+  }
+
+  /** 从"注视点看向相机"的方向看，这是哪个标准视角；都不是时 null */
+  private viewKeyOf(direction: THREE.Vector3): ModelViewKey | null {
     if (direction.distanceToSquared(this.viewDirection) < 1e-6) return 'default'
     for (const preset of Object.keys(VIEW_DIRECTIONS) as ModelViewPreset[]) {
       if (direction.distanceToSquared(VIEW_DIRECTIONS[preset]) < 1e-6) return preset
     }
     return null
+  }
+
+  /** 报给页面的视角：自动旋转时没有哪个视角算选中；平滑转动中报的是目的地 */
+  private reportedViewKey(): ModelViewKey | null {
+    if (this.autoRotate) return null
+    return this.glide?.toKey ?? this.currentViewKey()
+  }
+
+  /** 相机转到某个标准视角上（或转开）时通知一次；转的过程中不改，事件很多 */
+  private readonly onControlsChange = (): void => {
+    const key = this.reportedViewKey()
+    if (key === this.lastViewKey) return
+    this.emitState()
   }
 
   private aim(direction: THREE.Vector3, keepAngle: boolean, glide = false): void {
@@ -412,7 +483,9 @@ export class ModelViewerEngine {
         // a quarter turn takes a fifth of a second, after a short start-up; long turns are capped
         duration: Math.min(0.18 + (Math.max(turn, Math.abs(fromYaw)) / (Math.PI / 2)) * 0.2, 0.55),
         restoreLimits: !lifted,
+        toKey: this.viewKeyOf(direction),
       }
+      this.emitState()
       return
     }
 
@@ -421,6 +494,7 @@ export class ModelViewerEngine {
     fromTarget.copy(f.target)
     this.camera.position.copy(f.target).addScaledVector(direction, dist)
     this.controls.update()
+    this.emitState()
   }
 
   /** Moves a view change on its way along; when it arrives the camera is exactly on the view, with its limits back */
@@ -450,6 +524,7 @@ export class ModelViewerEngine {
     this.applyViewLimits(c.view)
     // the top view keeps looking down from above the game's upper pitch limit until another view is chosen
     if (!g.restoreLimits) this.controls.minPolarAngle = 0
+    this.emitState()
   }
 
   /** Ends a view change on its way — the camera was taken hold of — and leaves the camera where it is */
@@ -465,6 +540,7 @@ export class ModelViewerEngine {
     this.applyViewLimits(c.view)
     this.controls.minPolarAngle = Math.min(this.controls.minPolarAngle, polar)
     this.controls.maxPolarAngle = Math.max(this.controls.maxPolarAngle, polar)
+    this.emitState()
   }
 
   /**
@@ -507,7 +583,7 @@ export class ModelViewerEngine {
         box.set(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1))
       }
       // a model cut at its origin shows nothing below the ground: that part does not count
-      if (c.cutAtGround) box.min.y = Math.max(box.min.y, 0)
+      if (c.facts.cutAtGround) box.min.y = Math.max(box.min.y, 0)
       const size = box.getSize(new THREE.Vector3())
       const center = box.getCenter(new THREE.Vector3())
       const radius = Math.max(size.length() * 0.5, 0.05)
@@ -580,14 +656,24 @@ export class ModelViewerEngine {
   }
 
   /**
-   * Where a model-space axis points in the camera's frame: x to the right of the screen, y up, z toward the
-   * camera, each from -1 to 1. It follows the model's own rotation, so the axes turn with auto-rotate.
+   * 三条模型坐标轴在相机里朝哪（视角坐标系用）：x 向右、y 向上、depth 朝向相机。
+   * 跟着模型自己的旋转，所以自动旋转时也一起转。数组与其中的对象每帧是同一批，读完就用，别存起来。
    */
-  modelAxisInView(axis: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
+  axesInView(): readonly ViewAxis[] {
     if (this.current) this.current.root.getWorldQuaternion(this.tmpRootQuat)
     else this.tmpRootQuat.identity()
     this.camera.getWorldQuaternion(this.tmpCamQuat).invert()
-    return out.copy(axis).applyQuaternion(this.tmpRootQuat).applyQuaternion(this.tmpCamQuat)
+    for (let i = 0; i < VIEW_AXES.length; i++) {
+      const v = this.tmpAxis
+        .copy(VIEW_AXES[i].dir)
+        .applyQuaternion(this.tmpRootQuat)
+        .applyQuaternion(this.tmpCamQuat)
+      const axis = this.viewAxes[i]
+      axis.x = v.x
+      axis.y = v.y
+      axis.depth = v.z
+    }
+    return this.viewAxes
   }
 
   /** Runs `fn` after every rendered frame until the returned function is called */
@@ -601,21 +687,30 @@ export class ModelViewerEngine {
   // ─── 播放、表情与场景控制 API ────────────────────────────────────────────
 
   playClip(index: number): void {
-    this.current?.anim.playClip(index)
+    if (!this.current) return
+    if (this.current.anim.clipIndex === index) return
+    this.current.anim.playClip(index)
+    this.emitState()
   }
 
   setPlaying(playing: boolean): void {
-    if (this.current) this.current.anim.playing = playing
+    if (!this.current || this.current.anim.playing === playing) return
+    this.current.anim.playing = playing
+    this.emitState()
   }
 
   setLooping(looping: boolean): void {
-    if (!this.current) return
+    if (!this.current || this.current.anim.looping === looping) return
     this.current.anim.looping = looping
+    // 循环模式是动作对象上的设置：换一下就得重放同一个动作
     this.current.anim.playClip(this.current.anim.clipIndex)
+    this.emitState()
   }
 
   setSpeed(speed: number): void {
-    if (this.current) this.current.anim.speed = speed
+    if (!this.current || this.current.anim.speed === speed) return
+    this.current.anim.speed = speed
+    this.emitState()
   }
 
   /**
@@ -643,43 +738,60 @@ export class ModelViewerEngine {
   /** Shows another of the model's visibility groups, such as Alcremie's sweets; takes effect on the next frame.
    *  Models without several groups ignore it. */
   setVisibilityGroup(index: number): void {
-    if (this.current) this.current.anim.visibilityGroupIndex = index
+    if (!this.current || this.current.anim.visibilityGroupIndex === index) return
+    this.current.anim.visibilityGroupIndex = index
+    this.emitState()
   }
 
   setBackgroundColor(hex: string): void {
-    this.renderer.setClearColor(hex)
+    this.surface.setClearColor(hex)
   }
 
   setShowGrid(visible: boolean): void {
+    if (this.grid.visible === visible) return
     this.grid.visible = visible
+    this.emitState()
   }
 
   setShowSkeleton(visible: boolean): void {
+    if (this.showSkeleton === visible) return
     this.showSkeleton = visible
     if (this.skelHelper) this.skelHelper.visible = visible
+    this.emitState()
   }
 
   setAutoRotate(enabled: boolean): void {
+    if (this.autoRotate === enabled) return
     this.autoRotate = enabled
+    // 自动旋转时模型一直在转，没有哪个视角算选中
+    this.emitState()
   }
 
   applyLightingSettings(patch: Partial<LightingSettings>): void {
     this.lightingSettings = { ...this.lightingSettings, ...patch }
-    this.environment.light.apply(this.lightingSettings)
+    this.light.apply(this.lightingSettings)
+    this.emitState()
+  }
+
+  /** 增强渲染的设置（引擎持有那个扩展；没有时什么都不做） */
+  setEnhanced(patch: Partial<EnhancedRenderSettings>): void {
+    this.enhance?.configure(patch)
+    this.emitState()
   }
 
   captureScreenshotDataUrl(): string {
     this.renderFrame()
-    return this.canvas.toDataURL('image/png')
+    return this.surface.canvas.toDataURL('image/png')
   }
 
   private renderFrame(): void {
-    this.environment.light.update(this.camera)
+    this.light.update(this.camera)
     this.controls.update()
     // the render extension (enhanced rendering) draws its own passes and picks the model's materials right here
     if (this.extension) {
       const frame = this.frameContext
       frame.root = this.current?.root ?? null
+      frame.stageVersion = this.stageVersion
       if (this.current) {
         frame.bounds.copy(this.current.bounds)
         frame.ground.copy(this.grid.position)
@@ -693,23 +805,16 @@ export class ModelViewerEngine {
     for (const fn of this.frameListeners) fn()
   }
 
-  private startLoop(): void {
-    const tick = (timestamp: number) => {
-      if (this.disposed) return
-      this.timer.update(timestamp)
-      const dt = Math.min(this.timer.getDelta(), 0.1)
-      this.environment.light.time += dt
-      if (this.current) {
-        this.current.anim.update(dt)
-        if (this.autoRotate) {
-          this.current.root.rotation.y += dt * 0.5
-        }
+  /** 一帧：动画、自动旋转、视角过渡，然后交给扩展和渲染器 */
+  private tick(dt: number): void {
+    if (this.current) {
+      this.current.anim.update(dt)
+      if (this.autoRotate) {
+        this.current.root.rotation.y += dt * 0.5
       }
-      this.advanceGlide(dt)
-      this.renderFrame()
-      this.rafId = requestAnimationFrame(tick)
     }
-    this.rafId = requestAnimationFrame(tick)
+    this.advanceGlide(dt)
+    this.renderFrame()
   }
 
   dispose(): void {
@@ -717,12 +822,11 @@ export class ModelViewerEngine {
     this.disposed = true
     this.loadToken++
     this.activeAbort?.abort()
-    cancelAnimationFrame(this.rafId)
-    this.timer.dispose()
-    this.resizeObserver.disconnect()
     this.frameListeners.clear()
+    this.stateListeners.clear()
     this.clearModel()
     this.controls.removeEventListener('start', this.stopGlide)
+    this.controls.removeEventListener('change', this.onControlsChange)
     this.controls.dispose()
     this.grid.geometry.dispose()
     if (Array.isArray(this.grid.material)) {
@@ -730,7 +834,9 @@ export class ModelViewerEngine {
     } else {
       this.grid.material.dispose()
     }
-    this.environment.dispose()
-    this.renderer.dispose()
+    // 扩展（增强渲染）是引擎造的，引擎释放
+    this.extension?.dispose?.()
+    // 渲染器、环境、循环和尺寸监听都归 surface
+    this.surface.dispose()
   }
 }

@@ -1,15 +1,35 @@
-export * from './types'
-export * from './config'
-export * from './catalog'
-export { readBundle } from './unity/bundle'
-export { AssetEnv, SerializedFile, CID } from './unity/serializedFile'
-export { lz4Decompress } from './unity/binaryReader'
-export { decodeASTC, ASTC_FORMATS } from './texture/astc'
-export { ShaderLib } from './builder/shaderLib'
-export { buildModel } from './builder/modelBuilder'
-export { DEFAULT_LIGHTING, type ModelDrawState, SceneLight } from './renderer/sceneLight'
-export { compareTransparent, ModelEnvironment, type MountedModel, mountModel } from './renderer/modelRuntime'
+// ─── 查看器（浏览器）的公共面 ────────────────────────────────────────────────
+//
+// 只有"页面要用 3D 查看器时需要的东西"：两个宿主（单模型查看器、大小对比的队伍）、增强渲染的设置、
+// 以及它们交回给页面的数据类型。
+//
+// 解码器另有入口 `model3d/decode`：那一侧不 import three，给后台线程、Node 脚本和测试用；
+// 需要解码内部件（ASTC、Unity 容器、ShaderLib）时从那儿取，不要从这里绕。
+
 export { ModelViewerEngine } from './renderer/modelViewerEngine'
-export { DEFAULT_ENHANCED_RENDER_SETTINGS, EnhancedRender, type EnhancedRenderSettings } from './enhance/enhancedRender'
+export { RenderSurface, type RenderSurfaceOptions } from './renderer/renderSurface'
 export { LineupScene, type LineupEntry, type LineupProgress } from './lineup/lineupScene'
+export { EnhancedRender, DEFAULT_ENHANCED_RENDER_SETTINGS } from './enhance/enhancedRender'
 export { decodeBounds, type ModelBounds } from './lineup/bounds'
+export { readModelFacts, type ModelFacts } from './modelFacts'
+
+// 页面和查看器之间传的数据：模型信息、取景提示、光照与视角、设置与状态
+export type {
+  AnimationItemInfo,
+  EnhancedRenderSettings,
+  ExpressionChannelInfo,
+  LightingSettings,
+  LoadedModelInfo,
+  ModelScaleMode,
+  ModelTextureInfo,
+  ModelViewKey,
+  ModelViewParams,
+  ModelViewPreset,
+  ViewerEngineOptions,
+  ViewerExtension,
+  ViewerFrameContext,
+  ViewerSettings,
+  ViewerState,
+  ViewerStatus,
+  ViewAxis,
+} from './types'

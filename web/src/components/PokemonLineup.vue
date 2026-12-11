@@ -57,11 +57,11 @@ onMounted(() => {
   scene.setEntries(props.entries)
 })
 
-// 已经画上之后才拿到队伍（比如换了语言）
+// 已经画上之后才拿到队伍（比如换了语言，或者清空）：空队伍也要送进去
 watch(
   () => props.entries,
   (entries) => {
-    if (sceneRef.value && entries.length) sceneRef.value.setEntries(entries)
+    sceneRef.value?.setEntries(entries)
   },
 )
 

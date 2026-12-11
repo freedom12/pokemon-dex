@@ -57,7 +57,7 @@ export class RoarClock {
       if (!shown || !time || time.time >= time.duration - 1e-3) {
         if (shown) {
           shown.mounted.anim.looping = true
-          shown.mounted.anim.playClipBlended(shown.mounted.anim.getDefaultClipIndex(), ROAR_OUT)
+          shown.mounted.anim.playClipBlended(shown.mounted.facts.defaultClip, ROAR_OUT)
         }
         this.roaring.delete(stop)
       }

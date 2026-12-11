@@ -61,10 +61,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, watch } from 'vue'
-import { MathUtils, Vector3 } from 'three'
-import type { ModelViewKey } from '../model3d'
-import type { ModelViewerEngine } from '../model3d'
+import { computed } from 'vue'
+import type { ModelViewKey, ViewAxis } from '../model3d'
 
 /** How far an axis tip is drawn from the origin */
 const ARM = 22
@@ -73,15 +71,21 @@ const PERSPECTIVE = 2.6
 const HANDLE_RADIUS = 7.5
 const ORIGIN_RADIUS = 7
 
-/** +Z is the model's front, +X its left side, +Y above it: the camera goes there for the axis's view */
-const AXES = [
-  { key: 'side', label: 'X', color: '#ff5f5f', dir: new Vector3(1, 0, 0), title: '侧视角（X 轴）' },
-  { key: 'top', label: 'Y', color: '#58d058', dir: new Vector3(0, 1, 0), title: '俯视角（Y 轴）' },
-  { key: 'front', label: 'Z', color: '#5b8cff', dir: new Vector3(0, 0, 1), title: '正视角（Z 轴）' },
-] as const
+/**
+ * 三条轴的显示信息。哪条轴在哪儿由引擎每帧算好给进来（`axesInView`），这里只管怎么画：
+ * 往镜头那边的一条画得长一点（透视），快和原点重合的那条淡出。
+ */
+const META = {
+  side: { label: 'X', color: '#ff5f5f', title: '侧视角（X 轴）' },
+  top: { label: 'Y', color: '#58d058', title: '俯视角（Y 轴）' },
+  front: { label: 'Z', color: '#5b8cff', title: '正视角（Z 轴）' },
+} as const
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
 
 const props = defineProps<{
-  engine: ModelViewerEngine | null
+  /** 三条模型坐标轴在相机里的方向：引擎每帧算，跟着模型的自动旋转一起转 */
+  axes: readonly ViewAxis[]
   /** The view shown now; null once the user has orbited away from every one of them */
   view: ModelViewKey | null
 }>()
@@ -89,47 +93,33 @@ const props = defineProps<{
 const emit = defineEmits<{ select: [key: ModelViewKey] }>()
 
 /** Where each axis tip is on screen, in the SVG's units */
-const axes = reactive(
-  AXES.map((a) => ({ key: a.key, label: a.label, color: a.color, title: a.title, x: 0, y: 0, r: HANDLE_RADIUS, depth: 0, dist: 0, fade: 0, shown: false })),
-)
-const ordered = computed(() => [...axes].sort((a, b) => a.depth - b.depth))
-/** The axis that points along the line of sight, so that its tip lies on the origin */
-const endOn = computed(() => axes.find((a) => a.dist < ORIGIN_RADIUS))
-
-const tmp = new Vector3()
-
-function update() {
-  const engine = props.engine
-  if (!engine) return
-  axes.forEach((t, i) => {
-    engine.modelAxisInView(AXES[i].dir, tmp)
-    const k = PERSPECTIVE / (PERSPECTIVE - tmp.z)
-    t.x = tmp.x * ARM * k
-    t.y = -tmp.y * ARM * k
-    t.r = HANDLE_RADIUS * k ** 0.25
-    t.depth = tmp.z
-    t.dist = Math.hypot(t.x, t.y)
+const tips = computed(() =>
+  props.axes.map((axis) => {
+    const meta = META[axis.key]
+    const k = PERSPECTIVE / (PERSPECTIVE - axis.depth)
+    const x = axis.x * ARM * k
+    const y = -axis.y * ARM * k
+    const dist = Math.hypot(x, y)
     // a tip reaching the origin fades out: from there on the click belongs to the default view
-    t.fade = MathUtils.clamp((t.dist - ORIGIN_RADIUS) / 5, 0, 1)
-    t.shown = t.fade >= 0.5
-  })
-}
-
-let stop: (() => void) | null = null
-
-watch(
-  () => props.engine,
-  (engine) => {
-    stop?.()
-    stop = null
-    if (!engine) return
-    update()
-    stop = engine.onFrame(update)
-  },
-  { immediate: true },
+    const fade = clamp((dist - ORIGIN_RADIUS) / 5, 0, 1)
+    return {
+      key: axis.key,
+      label: meta.label,
+      color: meta.color,
+      title: meta.title,
+      x,
+      y,
+      r: HANDLE_RADIUS * k ** 0.25,
+      depth: axis.depth,
+      dist,
+      fade,
+      shown: fade >= 0.5,
+    }
+  }),
 )
-
-onBeforeUnmount(() => stop?.())
+const ordered = computed(() => [...tips.value].sort((a, b) => a.depth - b.depth))
+/** The axis that points along the line of sight, so that its tip lies on the origin */
+const endOn = computed(() => tips.value.find((a) => a.dist < ORIGIN_RADIUS))
 </script>
 
 <style scoped>

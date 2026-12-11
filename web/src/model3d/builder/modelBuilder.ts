@@ -1,10 +1,11 @@
-import { fetchBinary } from '../config'
+import { defaultTransport, type AssetTransport } from '../config'
 import { ASTC_FORMATS, decodeASTC } from '../texture/astc'
 import type {
   AnimationData,
   AnimationTrackData,
   AnimatorLayerData,
   AttributeRef,
+  BuildProblem,
   BuiltModel,
   CatalogModelEntry,
   DecodedTextureBuffer,
@@ -20,6 +21,8 @@ import type {
   TransparentClusterData,
   UnityPPtr,
   ShaderPropertyDriver,
+  ShaderVariantData,
+  ShaderVariantKey,
   VisDriverData,
 } from '../types'
 import { AssetEnv, CID, type SerializedObjectRef } from '../unity/serializedFile'
@@ -174,18 +177,31 @@ interface PendingLayer {
   states: Array<{ name: string; clipKey: string | null }>
 }
 
+/** 一个能塞进 `BuildProblem` 的说明 */
+const message = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+/** 构建一个模型要的输入：目录里的一条、包所在目录、共享着色器库，和字节从哪来 */
+export interface BuildModelOptions {
+  entry: CatalogModelEntry
+  /** 模型包所在的目录（`…/bundles/`），后面接 `entry.path` 与 `entry.deps` */
+  bundlesBaseUrl: string
+  /** 共享着色器库：材质变体从这里取 */
+  shaders: ShaderLib
+  /** 取字节的方式；缺省是浏览器的 fetch */
+  transport?: AssetTransport
+  signal?: AbortSignal
+}
+
 /**
  * Fetches a model bundle + dependencies and builds a renderer-ready BuiltModel.
  */
-export async function buildModel(
-  entry: CatalogModelEntry,
-  bundlesBaseUrl: string,
-  lib: ShaderLib,
-  signal?: AbortSignal,
-): Promise<BuiltModel> {
+export async function buildModel(options: BuildModelOptions): Promise<BuiltModel> {
+  const { entry, bundlesBaseUrl, shaders: lib, transport = defaultTransport, signal } = options
   const env = new AssetEnv()
+  /** 能跳过、但值得让人知道的问题：贴图解不开、动作读不出来、pass 找不到变体 */
+  const problems: BuildProblem[] = []
   const bufs = await Promise.all(
-    [entry.path, ...entry.deps].map((p) => fetchBinary(bundlesBaseUrl + p, signal)),
+    [entry.path, ...entry.deps].map((p) => transport.fetchBinary(bundlesBaseUrl + p, signal)),
   )
   for (const b of bufs) env.addBundle(b)
 
@@ -300,7 +316,7 @@ export async function buildModel(
       }
       textures.set(info.file, { rgba, w: t.m_Width, h: t.m_Height })
     } catch (e) {
-      console.warn('texture', t.m_Name, e instanceof Error ? e.message : e)
+      problems.push({ kind: 'texture', subject: t.m_Name, message: message(e) })
     }
     texDone.set(k, info)
     return info
@@ -339,7 +355,10 @@ export async function buildModel(
 
     const s = lib.shaders.get(pathIdKey(t.m_Shader.m_PathID))
     const passes: MaterialPassData[] = []
-    if (s) {
+    if (!s) {
+      // 共享着色器库里没有这个材质用的着色器：整个材质不画
+      problems.push({ kind: 'shader', subject: t.m_Name, message: '着色器库里没有这个着色器' })
+    } else {
       const ss = s.pf.m_SubShaders[0]
       const subTags: Record<string, string> = Object.fromEntries(ss.m_Tags?.tags || [])
       for (const p of ss.m_Passes) {
@@ -348,9 +367,12 @@ export async function buildModel(
         const lm = (tags.LIGHTMODE || '').toUpperCase()
         if (SKIP_PASSES.has(lm)) continue
         const v = pickShaderVariant(s, p, kws)
-        if (!v) continue
-        const f = lib.variant(s, v.m_BlobIndex)
-        if (!f) continue
+        const f = v ? lib.variant(s, v.m_BlobIndex) : null
+        if (!f) {
+          // 没有与材质关键字匹配的变体：这个 pass 不画
+          problems.push({ kind: 'shader', subject: t.m_Name, message: `没有匹配的着色器变体（pass ${lm || '默认'}）` })
+          continue
+        }
 
         const sv = (x: UnityShaderFloatProp): number => {
           const n = x.name
@@ -598,7 +620,9 @@ export async function buildModel(
     let t: UnityMonoBehaviourAsset
     try {
       t = rd<UnityMonoBehaviourAsset>(o)
-    } catch {
+    } catch (e) {
+      // 读不出来的游戏脚本对象：材质驱动、可见性、透明簇都跟着少一份
+      problems.push({ kind: 'monoBehaviour', subject: pathIdKey(o.pathID), message: message(e) })
       continue
     }
     for (const mm of t._materialModifiers || []) {
@@ -681,7 +705,7 @@ export async function buildModel(
     try {
       c = decodeClip(t, pathOfHash)
     } catch (e) {
-      console.warn('anim', t.m_Name, e)
+      problems.push({ kind: 'clip', subject: t.m_Name, message: message(e) })
       continue
     }
     const tracks: AnimationTrackData[] = []
@@ -746,5 +770,14 @@ export async function buildModel(
     tris: totalTris,
   }
 
-  return { model, bin: bb.build(), textures, shaders: lib.files }
+  // 只带上这个模型用到的变体：共享库里别的模型的东西不该跟着它跨线程走
+  const usedShaders = new Set<ShaderVariantKey>()
+  for (const m of materials) for (const p of m.passes) usedShaders.add(p.shader)
+  const shaders = new Map<ShaderVariantKey, ShaderVariantData>()
+  for (const key of usedShaders) {
+    const variant = lib.files.get(key)
+    if (variant) shaders.set(key, variant)
+  }
+
+  return { model, bin: bb.build(), textures, shaders, problems }
 }

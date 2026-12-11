@@ -3,7 +3,6 @@
     <canvas
       ref="canvasRef"
       class="model-canvas"
-      @pointerdown="currentView = null"
       @dblclick="setEnhancedRender(!enhancedRender)"
     ></canvas>
 
@@ -16,7 +15,7 @@
     <!-- 错误状态 -->
     <div v-else-if="loadError" class="model-overlay model-error">
       <div class="model-status-text">{{ loadError }}</div>
-      <button type="button" class="model-retry-btn" @click="reload">重试</button>
+      <button v-if="!initError" type="button" class="model-retry-btn" @click="reload">重试</button>
     </div>
 
     <!-- 左上角异色切换 -->
@@ -36,7 +35,7 @@
     <ModelViewGizmo
       v-if="viewGizmo && modelInfo && !loadError"
       class="model-view-gizmo model-corner"
-      :engine="engineRef"
+      :axes="viewAxes"
       :view="currentView"
       @select="showView"
     />
@@ -83,50 +82,46 @@
           <div class="setting-row">
             <label>阴影</label>
             <input
-              v-model.number="shadowStrength"
+              v-model.number="settings.enhanced.shadowStrength"
               type="range"
               min="0"
               max="1"
               step="0.05"
-              @input="onEnhanceChange"
             />
-            <span class="setting-val">{{ shadowStrength.toFixed(2) }}</span>
+            <span class="setting-val">{{ settings.enhanced.shadowStrength.toFixed(2) }}</span>
           </div>
           <div class="setting-row">
             <label>高光</label>
             <input
-              v-model.number="specularStrength"
+              v-model.number="settings.enhanced.specularStrength"
               type="range"
               min="0"
               max="1"
               step="0.05"
-              @input="onEnhanceChange"
             />
-            <span class="setting-val">{{ specularStrength.toFixed(2) }}</span>
+            <span class="setting-val">{{ settings.enhanced.specularStrength.toFixed(2) }}</span>
           </div>
           <div class="setting-row">
             <label>边缘光</label>
             <input
-              v-model.number="rimLight"
+              v-model.number="settings.enhanced.rimLight"
               type="range"
               min="0"
               max="1"
               step="0.05"
-              @input="onEnhanceChange"
             />
-            <span class="setting-val">{{ rimLight.toFixed(2) }}</span>
+            <span class="setting-val">{{ settings.enhanced.rimLight.toFixed(2) }}</span>
           </div>
           <div class="setting-row">
             <label>遮蔽</label>
             <input
-              v-model.number="occlusion"
+              v-model.number="settings.enhanced.occlusion"
               type="range"
               min="0"
               max="1"
               step="0.05"
-              @input="onEnhanceChange"
             />
-            <span class="setting-val">{{ occlusion.toFixed(2) }}</span>
+            <span class="setting-val">{{ settings.enhanced.occlusion.toFixed(2) }}</span>
           </div>
         </template>
       </div>
@@ -141,7 +136,7 @@
             :key="m.value"
             type="button"
             class="setting-seg-btn"
-            :class="{ active: scaleMode === m.value }"
+            :class="{ active: settings.scaleMode === m.value }"
             :title="m.hint"
             @click="setScaleMode(m.value)"
           >
@@ -153,15 +148,15 @@
       <div class="setting-group">
         <div class="setting-title">视图</div>
         <label class="setting-check">
-          <input v-model="autoRotate" type="checkbox" @change="onAutoRotateChange" />
+          <input v-model="settings.autoRotate" type="checkbox" />
           <span>自动旋转</span>
         </label>
         <label class="setting-check">
-          <input v-model="showGrid" type="checkbox" @change="onGridChange" />
+          <input v-model="settings.showGrid" type="checkbox" />
           <span>显示网格</span>
         </label>
         <label class="setting-check">
-          <input v-model="showSkeleton" type="checkbox" @change="onSkeletonChange" />
+          <input v-model="settings.showSkeleton" type="checkbox" />
           <span>显示骨骼</span>
         </label>
         <button type="button" class="setting-action-btn" @click="resetCamera">重置视角</button>
@@ -172,14 +167,13 @@
         <div class="setting-row">
           <label>速度</label>
           <input
-            v-model.number="speed"
+            v-model.number="settings.speed"
             type="range"
             min="0.25"
             max="2"
             step="0.05"
-            @input="onSpeedChange"
           />
-          <span class="setting-val">{{ speed.toFixed(2) }}×</span>
+          <span class="setting-val">{{ settings.speed.toFixed(2) }}×</span>
         </div>
 
         <template v-for="expr in expressions" :key="expr.layerIndex">
@@ -210,12 +204,11 @@
             min="0"
             max="1"
             step="0.05"
-            @input="onLightChange"
           />
           <span class="setting-val">{{ lightCoef.toFixed(2) }}</span>
         </div>
         <label class="setting-check">
-          <input v-model="followCamera" type="checkbox" @change="onLightChange" />
+          <input v-model="followCamera" type="checkbox" />
           <span>光源跟随视角</span>
         </label>
       </div>
@@ -238,10 +231,10 @@
         <button
           type="button"
           class="model-ctrl-btn"
-          :title="playing ? '暂停动画' : '播放动画'"
+          :title="settings.playing ? '暂停动画' : '播放动画'"
           @click="togglePlaying"
         >
-          {{ playing ? '⏸' : '▶' }}
+          {{ settings.playing ? '⏸' : '▶' }}
         </button>
         <select
           v-if="animations.length"
@@ -257,27 +250,38 @@
         </select>
         <span v-else class="model-no-anim">静态模型</span>
       </div>
-      <ModelProgressBar v-if="animations.length" :engine="engineRef" />
+      <ModelProgressBar
+        v-if="animations.length"
+        :time="clip.time"
+        :duration="clip.duration"
+        :frames="clip.frames"
+        @seek="onSeek"
+      />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import {
   DEFAULT_ENHANCED_RENDER_SETTINGS,
-  EnhancedRender,
   ModelViewerEngine,
-  type AnimationItemInfo,
   type EnhancedRenderSettings,
   type ExpressionChannelInfo,
   type LoadedModelInfo,
   type ModelScaleMode,
   type ModelViewKey,
+  type ModelViewPreset,
+  type ViewAxis,
+  type ViewerSettings,
+  type ViewerState,
 } from '../model3d'
 import type { PokemonModelView } from '../types'
 import ModelProgressBar from './ModelProgressBar.vue'
 import ModelViewGizmo from './ModelViewGizmo.vue'
+
+/** 视角坐标系的三条轴：与引擎 `axesInView()` 的顺序一致 */
+const AXES: ModelViewPreset[] = ['side', 'top', 'front']
 
 const props = defineProps<{
   modelName: string
@@ -300,37 +304,20 @@ const emit = defineEmits<{
   'update:shiny': [value: boolean]
   /** 模型加载完成：带出模型信息（含贴图），供检查页面使用 */
   loaded: [info: LoadedModelInfo]
+  /** 模型加载失败；失败本身也写在引擎状态里，这一条是给页面自己的提示用的 */
+  error: [message: string]
 }>()
 
-const canvasRef = ref<HTMLCanvasElement | null>(null)
-const loading = ref(false)
-const loadError = ref('')
-const modelInfo = ref<LoadedModelInfo | null>(null)
-const animations = ref<AnimationItemInfo[]>([])
-const expressions = ref<ExpressionChannelInfo[]>([])
-const exprValues = reactive<Record<number, number>>({})
+// ─── 偏好的读写（详情页和 /dev/model 共用一份）────────────────────────────────
 
-const selectedClip = ref(-1)
-const playing = ref(true)
-const speed = ref(1)
-const autoRotate = ref(false)
-const showGrid = ref(props.initialShowGrid ?? false)
-const showSkeleton = ref(false)
-const showSettings = ref(false)
-const settingsBtnRef = ref<HTMLButtonElement | null>(null)
-const settingsPopRef = ref<HTMLElement | null>(null)
-const lightCoef = ref(0.5)
-// 光源默认固定在世界里，和原游戏查看器一样；勾上才跟着视角转
-const followCamera = ref(false)
-
-/** 增强渲染的偏好存在本地，详情页和 /dev/model 共用 */
+/** 增强渲染的偏好存在本地 */
 const RENDER_PREFERENCE_KEY = 'pokedex.modelViewer.render'
 
 function readRenderPreference(): EnhancedRenderSettings {
   const defaults = DEFAULT_ENHANCED_RENDER_SETTINGS
   try {
     const saved = JSON.parse(localStorage.getItem(RENDER_PREFERENCE_KEY) ?? 'null')
-    if (!saved || typeof saved !== 'object') return defaults
+    if (!saved || typeof saved !== 'object') return { ...defaults }
     // a strength is stored as a number from 0 to 1; anything else is the default
     const strength = (key: 'shadowStrength' | 'rimLight' | 'occlusion') => {
       const value = saved[key]
@@ -351,138 +338,16 @@ function readRenderPreference(): EnhancedRenderSettings {
       occlusion: strength('occlusion'),
     }
   } catch {
-    return defaults
+    return { ...defaults }
   }
 }
 
-const renderPreference = readRenderPreference()
-const enhancedRender = ref(renderPreference.enabled)
-const shadowStrength = ref(renderPreference.shadowStrength)
-const specularStrength = ref(renderPreference.specularStrength)
-const rimLight = ref(renderPreference.rimLight)
-const occlusion = ref(renderPreference.occlusion)
-let enhance: EnhancedRender | null = null
-
-function enhancedRenderSettings(): EnhancedRenderSettings {
-  return {
-    enabled: enhancedRender.value,
-    shadowStrength: shadowStrength.value,
-    specularStrength: specularStrength.value,
-    rimLight: rimLight.value,
-    occlusion: occlusion.value,
-  }
-}
-
-/** 选中的视角；用户自己拖动模型后不再高亮 */
-const currentView = ref<ModelViewKey | null>('default')
-
-/** 自动旋转时模型一直在转，没有哪个视角算选中 */
-function markCurrentView(key: ModelViewKey | null) {
-  currentView.value = autoRotate.value ? null : key
-}
-
-let engine: ModelViewerEngine | null = null
-/** The same engine for the template (the view gizmo follows it frame by frame) */
-const engineRef = shallowRef<ModelViewerEngine | null>(null)
-
-async function loadCurrentModel(name: string) {
-  if (!engine || !name) return
-  loading.value = true
-  loadError.value = ''
+function saveRenderPreference(value: EnhancedRenderSettings) {
   try {
-    // a model is on show already and the page wants its angle kept for the next one
-    const keep = !!props.keepView && !!modelInfo.value
-    const info = await engine.loadModel(name, props.modelView ?? null, keep)
-    if (!info) return // superseded by newer load or disposed
-    modelInfo.value = info
-    animations.value = info.animations
-    expressions.value = info.expressions
-    for (const key of Object.keys(exprValues)) delete exprValues[Number(key)]
-    for (const ch of info.expressions) exprValues[ch.layerIndex] = -1
-    engine.setVisibilityGroup(props.visibilityGroup ?? 0)
-    selectedClip.value = info.defaultClipIndex
-    playing.value = true
-    engine.setPlaying(true)
-    engine.setSpeed(speed.value)
-    // the kept angle still highlights the standard view it is on, if any
-    markCurrentView(keep ? engine.currentViewKey() : 'default')
-    emit('loaded', info)
-  } catch (err) {
-    loadError.value = err instanceof Error ? `模型加载失败：${err.message}` : '模型加载失败'
-  } finally {
-    loading.value = false
-  }
-}
-
-function reload() {
-  if (props.modelName) loadCurrentModel(props.modelName)
-}
-
-function togglePlaying() {
-  playing.value = !playing.value
-  engine?.setPlaying(playing.value)
-}
-
-function onClipChange(e: Event) {
-  const val = Number((e.target as HTMLSelectElement).value)
-  selectedClip.value = val
-  engine?.playClip(val)
-}
-
-function onSpeedChange() {
-  engine?.setSpeed(speed.value)
-}
-
-function onExprInput(expr: ExpressionChannelInfo, e: Event) {
-  const k = Number((e.target as HTMLInputElement).value)
-  exprValues[expr.layerIndex] = k
-  engine?.setExpression(expr.layerIndex, expr.clipIndex, k < 0 ? null : expr.steps[k])
-}
-
-function onAutoRotateChange() {
-  engine?.setAutoRotate(autoRotate.value)
-  if (autoRotate.value) currentView.value = null
-}
-
-function onGridChange() {
-  engine?.setShowGrid(showGrid.value)
-}
-
-// 两处都是明确选一个视角：相机从现在的位置平滑转过去，而不是跳过去
-function resetCamera() {
-  markCurrentView('default')
-  engine?.frameModel(true)
-}
-
-function showView(key: ModelViewKey) {
-  markCurrentView(key)
-  if (key === 'default') engine?.frameModel(true)
-  else engine?.viewFrom(key, true)
-}
-
-function onSkeletonChange() {
-  engine?.setShowSkeleton(showSkeleton.value)
-}
-
-function onLightChange() {
-  engine?.applyLightingSettings({
-    coefficient: lightCoef.value,
-    followCamera: followCamera.value,
-  })
-}
-
-function onEnhanceChange() {
-  enhance?.configure(enhancedRenderSettings())
-  try {
-    localStorage.setItem(RENDER_PREFERENCE_KEY, JSON.stringify(enhancedRenderSettings()))
+    localStorage.setItem(RENDER_PREFERENCE_KEY, JSON.stringify(value))
   } catch {
     // private mode or a full quota: the choice holds for this page only
   }
-}
-
-function setEnhancedRender(enabled: boolean) {
-  enhancedRender.value = enabled
-  onEnhanceChange()
 }
 
 /** 缩放模式的偏好也存在本地，同样两处共用；缺省是原游戏查看器的取景 */
@@ -504,21 +369,179 @@ function readScaleMode(): ModelScaleMode {
   }
 }
 
-const scaleMode = ref<ModelScaleMode>(readScaleMode())
-
-function setScaleMode(mode: ModelScaleMode) {
-  if (mode === scaleMode.value) return
-  scaleMode.value = mode
+function saveScaleMode(mode: ModelScaleMode) {
   try {
     localStorage.setItem(SCALE_MODE_KEY, mode)
   } catch {
     // private mode or a full quota: the choice holds for this page only
   }
-  if (!engine) return
-  // 换一种缩放就是重新取景：保留角度或回到默认视角，和换模型时一样
-  const keep = !!props.keepView && !!modelInfo.value
-  markCurrentView(keep ? engine.currentViewKey() : 'default')
-  engine.setScaleMode(mode, keep)
+}
+
+const canvasRef = ref<HTMLCanvasElement | null>(null)
+/** 引擎建不起来（没有 WebGL2）时的说明：这种错重试也没用 */
+const initError = ref('')
+/**
+ * 引擎推过来的状态：加载到哪一步、动作播到哪个、相机在哪个视角都由它说了算，
+ * 页面不再各存一份再往回推。
+ */
+const state = shallowRef<ViewerState | null>(null)
+
+/**
+ * 页面希望的样子。整份推给引擎（`apply`），引擎逐项判断要不要真的动手，
+ * 所以这里不需要为每个开关写一个"推给引擎"的回调。
+ */
+const settings = reactive<ViewerSettings>({
+  playing: true,
+  speed: 1,
+  // 等模型加载完再定
+  clipIndex: -1,
+  looping: true,
+  autoRotate: false,
+  showGrid: props.initialShowGrid ?? false,
+  showSkeleton: false,
+  scaleMode: readScaleMode(),
+  visibilityGroup: props.visibilityGroup ?? 0,
+  lighting: { coefficient: 0.5, followCamera: false },
+  enhanced: readRenderPreference(),
+})
+
+// ─── 从状态里派生出来的东西（模板直接用这些名字）─────────────────────────────
+
+const modelInfo = computed(() => state.value?.model ?? null)
+const animations = computed(() => modelInfo.value?.animations ?? [])
+const expressions = computed(() => modelInfo.value?.expressions ?? [])
+/** 当前视角；平滑转到某个视角的过程里给的是目的地，高亮不闪 */
+const currentView = computed<ModelViewKey | null>(() => state.value?.viewKey ?? null)
+const loading = computed(() => state.value?.status === 'loading')
+const loadError = computed(() =>
+  initError.value || (state.value?.status === 'error' ? (state.value.error ?? '模型加载失败') : ''),
+)
+const enhancedRender = computed(() => settings.enhanced.enabled)
+const selectedClip = computed(() => settings.clipIndex)
+
+/** 光照只控制这两项；其余保持引擎当前的值（`lighting` 是 Partial） */
+const lightCoef = computed({
+  get: () => settings.lighting.coefficient ?? 0.5,
+  set: (value: number) => {
+    settings.lighting.coefficient = value
+  },
+})
+const followCamera = computed({
+  get: () => settings.lighting.followCamera ?? false,
+  set: (value: boolean) => {
+    settings.lighting.followCamera = value
+  },
+})
+
+const showSettings = ref(false)
+const settingsBtnRef = ref<HTMLButtonElement | null>(null)
+const settingsPopRef = ref<HTMLElement | null>(null)
+/** 表情滑块的位置：-1 是关，其余是通道里的第几个图案（按需单独推给引擎，不进设置） */
+const exprValues = reactive<Record<number, number>>({})
+
+// ─── 每帧喂给组件的纯数据：视角坐标轴与播放头 ─────────────────────────────────
+
+/** 三条轴在相机里的方向；引擎每帧算好，这里抄一份给坐标系（在组件外改，组件不用知道引擎） */
+const viewAxes = reactive<ViewAxis[]>(AXES.map((key) => ({ key, x: 0, y: 0, depth: 0 })))
+/** 播放头：位置、动作时长、动作的帧数 */
+const clip = reactive({ time: 0, duration: 0, frames: 0 })
+/** 按住进度条时播放头要停在这儿（秒）；没按住时为 null */
+let pinnedTime: number | null = null
+
+function syncViewAxes(engine: ModelViewerEngine) {
+  // 按 key 对上而不是按位置：引擎那边的顺序变了这里也不会画错
+  for (const source of engine.axesInView()) {
+    const target = viewAxes.find((axis) => axis.key === source.key)
+    if (!target) continue
+    target.x = source.x
+    target.y = source.y
+    target.depth = source.depth
+  }
+}
+
+function syncClipTime(engine: ModelViewerEngine) {
+  if (pinnedTime !== null) {
+    // 每帧都拨回来：动作照常在播，播放头却不往前走
+    engine.setClipTime(pinnedTime)
+    return
+  }
+  const time = engine.getClipTime()
+  clip.time = time?.time ?? 0
+  clip.duration = time?.duration ?? 0
+  clip.frames = time?.frames ?? 0
+}
+
+/** 进度条把播放头挪到某处；`hold` 为真时按住不放，每帧钉在这儿 */
+function onSeek(seconds: number, hold: boolean) {
+  pinnedTime = hold ? seconds : null
+  clip.time = seconds
+  engine?.setClipTime(seconds)
+}
+
+let engine: ModelViewerEngine | null = null
+
+/** 换模型、换缩放时相机保不保持角度：这要页面才知道（`keep-view`） */
+function keepOrientation(): boolean {
+  return !!props.keepView && !!modelInfo.value
+}
+
+async function loadCurrentModel(name: string) {
+  if (!engine || !name) return
+  const keep = keepOrientation()
+  try {
+    const info = await engine.loadModel(name, props.modelView ?? null, keep)
+    // 被后面那次加载取代了，或者引擎已经释放：什么都不用做
+    if (!info) return
+    // 换了模型：动作回到它的默认动作，可选部件回到 props 指定的那组
+    settings.clipIndex = info.defaultClipIndex
+    settings.visibilityGroup = props.visibilityGroup ?? 0
+    settings.playing = true
+    // 表情回到"关"：旧模型留下的滑块位置对新模型没有意义
+    for (const key of Object.keys(exprValues)) delete exprValues[Number(key)]
+    for (const channel of info.expressions) exprValues[channel.layerIndex] = -1
+    // 引擎换模型时回到了初始状态：把页面这一份设置重新落上去（幂等）
+    engine.apply(settings, { keepOrientation: keep })
+    emit('loaded', info)
+  } catch (err) {
+    // 引擎已经把自己的状态写成 error，这里只通知页面
+    emit('error', err instanceof Error ? err.message : '模型加载失败')
+  }
+}
+
+function reload() {
+  if (props.modelName) loadCurrentModel(props.modelName)
+}
+
+function togglePlaying() {
+  settings.playing = !settings.playing
+}
+
+function onClipChange(e: Event) {
+  settings.clipIndex = Number((e.target as HTMLSelectElement).value)
+}
+
+function onExprInput(expr: ExpressionChannelInfo, e: Event) {
+  const k = Number((e.target as HTMLInputElement).value)
+  exprValues[expr.layerIndex] = k
+  engine?.setExpression(expr.layerIndex, expr.clipIndex, k < 0 ? null : expr.steps[k])
+}
+
+// 明确选一个视角：相机从现在的位置平滑转过去，而不是跳过去
+function resetCamera() {
+  engine?.frameModel(true)
+}
+
+function showView(key: ModelViewKey) {
+  if (key === 'default') engine?.frameModel(true)
+  else engine?.viewFrom(key, true)
+}
+
+function setEnhancedRender(enabled: boolean) {
+  settings.enhanced.enabled = enabled
+}
+
+function setScaleMode(mode: ModelScaleMode) {
+  settings.scaleMode = mode
 }
 
 /** 按下菜单和设置按钮以外的地方就收起菜单；那一下点击照常起作用 */
@@ -542,30 +565,49 @@ function takeScreenshot() {
   a.click()
 }
 
+// ─── 生命周期 ────────────────────────────────────────────────────────────────
+
+let stopStateChange = () => {}
+let stopSettings = () => {}
+let stopPreferences = () => {}
+let stopFrames = () => {}
+
 onMounted(() => {
   if (!canvasRef.value) return
   try {
-    enhance = new EnhancedRender()
-    enhance.configure(enhancedRenderSettings())
     engine = new ModelViewerEngine(canvasRef.value, {
       backgroundColor: '#192338',
-      showGrid: showGrid.value,
+      showGrid: settings.showGrid,
       viewDirection: props.frontView ? [0, 0, 1] : undefined,
-      autoRotate: autoRotate.value,
-      lighting: {
-        coefficient: lightCoef.value,
-        followCamera: followCamera.value,
-      },
-      extension: enhance,
-      scaleMode: scaleMode.value,
+      autoRotate: settings.autoRotate,
+      lighting: settings.lighting,
+      scaleMode: settings.scaleMode,
+      // 增强渲染由引擎构造和释放，页面只给设置
+      enhanced: settings.enhanced,
     })
-    engineRef.value = engine
   } catch (err) {
-    enhance?.dispose()
-    enhance = null
-    loadError.value = err instanceof Error ? err.message : '无法初始化 WebGL2 渲染器'
+    initError.value = err instanceof Error ? err.message : '无法初始化 WebGL2 渲染器'
+    emit('error', initError.value)
     return
   }
+  stopStateChange = engine.onStateChange((next) => {
+    state.value = next
+  })
+  // 视角坐标系和播放头每帧都要跟着：引擎算好，这里抄成纯数据交给组件
+  stopFrames = engine.onFrame(() => {
+    if (!engine) return
+    if (props.viewGizmo) syncViewAxes(engine)
+    syncClipTime(engine)
+  })
+  engine.apply(settings, { keepOrientation: keepOrientation() })
+  // 任何一个设置变了都整份推一遍；引擎逐项判断，没变的不动
+  stopSettings = watch(settings, () => engine?.apply(settings, { keepOrientation: keepOrientation() }), {
+    deep: true,
+  })
+  stopPreferences = watch([() => settings.enhanced, () => settings.scaleMode], ([enhanced, mode]) => {
+    saveRenderPreference(enhanced)
+    saveScaleMode(mode)
+  }, { deep: true })
   if (props.modelName) loadCurrentModel(props.modelName)
 })
 
@@ -576,10 +618,7 @@ watch(
     if (name !== prevName) loadCurrentModel(name)
     else if (view !== prevView) {
       // only the look-at hints changed: the camera keeps its angle or goes back to the default view
-      const keep = !!props.keepView
-      if (keep) markCurrentView(engine.currentViewKey())
-      else markCurrentView('default')
-      engine.setModelView(view ?? null, keep)
+      engine.setModelView(view ?? null, keepOrientation())
     }
   },
 )
@@ -587,16 +626,20 @@ watch(
 // 同一个模型换一组部件不需要重新加载
 watch(
   () => props.visibilityGroup,
-  (group) => engine?.setVisibilityGroup(group ?? 0),
+  (group) => {
+    settings.visibilityGroup = group ?? 0
+  },
 )
 
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onDocumentPointerDown, true)
-  enhance?.dispose()
-  enhance = null
+  stopStateChange()
+  stopSettings()
+  stopPreferences()
+  stopFrames()
+  // 引擎连同它持有的增强渲染一起释放
   engine?.dispose()
   engine = null
-  engineRef.value = null
 })
 
 /** 每渲染完一帧调用一次 `fn`，直到调用返回的函数被调用；给需要跟着模型当前状态刷新的页面用 */

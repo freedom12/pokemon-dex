@@ -398,6 +398,9 @@ function installExport(): void {
 onBeforeUnmount(() => {
   counting = false
   window.removeEventListener('keydown', onKey)
+  // 导出模式改的是整个 document 的样式：走之前还回去，不然跳页之后导航栏还藏着一路
+  document.body.classList.remove('export-size')
+  delete (window as unknown as { sizeExport?: unknown }).sizeExport
 })
 </script>
 

@@ -11,7 +11,7 @@
 // balls.ts）。路线的起点是第一只整个还在画面外时镜头所在的整米，终点是最后一只整个出了画面之后的头一个整米。
 
 import * as THREE from 'three'
-import { disposeModel, type ModelEnvironment, type MountedModel, mountModel, preload } from '../renderer/modelRuntime'
+import { disposeModel, type ModelEnvironment, type MountedModel, mountInto } from '../renderer/modelRuntime'
 import { BALL, Balls, type Spot } from './balls'
 import { type ModelBounds, scaleExtent } from './bounds'
 import {
@@ -436,20 +436,22 @@ export class Row {
   private show(stop: Stop, data: LineupModelData): void {
     if (stop.shown || this.disposed) return
     this.measure(stop, data.idle, data.roar?.extent ?? null)
-    const mounted = mountModel(data.built, this.environment)
-    mounted.anim.visibilityGroupIndex = stop.entry.group
-    mounted.anim.playClip(mounted.anim.getDefaultClipIndex())
-    // 超极巨化的模型在数据里只有真实大小的十分之一：放大了再摆
-    mounted.root.scale.setScalar(stop.scale)
+    const mounted = mountInto({
+      built: data.built,
+      env: this.environment,
+      parent: this.models,
+      // 排进队伍之前不画
+      visible: false,
+      visibilityGroup: stop.entry.group,
+      // 超极巨化的模型在数据里只有真实大小的十分之一：放大了再摆
+      scale: stop.scale,
+      preload: { renderer: this.renderer, scene: this.scene, camera: this.camera },
+    })
     stop.shown = {
       mounted,
       roar: data.roar ? { clip: data.roar.clip, seconds: mounted.anim.clips[data.roar.clip].duration } : null,
     }
-    // 排进队伍之前不画
-    mounted.root.visible = false
-    this.models.add(mounted.root)
     this.mounted.add(stop)
-    preload(mounted, this.renderer, this.scene, this.camera)
     const placed = this.placed
     this.place()
     // 没量过的那一只构建出来才知道自己的位置：排位变了轨道才要重算

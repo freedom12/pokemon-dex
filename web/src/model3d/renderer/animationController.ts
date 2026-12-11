@@ -1,13 +1,6 @@
 import * as THREE from 'three'
-import type {
-  AnimationData,
-  AnimationEventData,
-  AnimationItemInfo,
-  ExpressionChannelInfo,
-  MeshData,
-  ModelData,
-  SubmeshData,
-} from '../types'
+import type { AnimationData, AnimationEventData, MeshData, ModelData, SubmeshData } from '../types'
+import type { DrawPart, PartUploadState } from './drawPart'
 import type { PropertyBlock } from './propertyBlock'
 import { applyShaderProperty } from './shaderProperty'
 
@@ -23,13 +16,11 @@ export interface SortKey {
   dist: number
 }
 
-export interface RuntimeMeshPartUserData {
-  skinned: boolean
-  node: THREE.Bone
-  boneTex: THREE.DataTexture | null
+export interface RuntimeMeshPartUserData extends PartUploadState {
   submesh: SubmeshData
   sort: SortKey
-  block: PropertyBlock
+  /** 这一部件的绘制协议（drawPart.ts）：任何一遍画它之前都调 `part.upload` */
+  part: DrawPart
 }
 
 export interface RuntimeMesh {
@@ -53,11 +44,6 @@ export interface RuntimeMesh {
 export interface ExpressionSelection {
   clip: number
   time: number
-}
-
-interface ClipMeta {
-  loop: boolean
-  src: AnimationData
 }
 
 type NodeProp = 'position' | 'quaternion' | 'scale'
@@ -86,7 +72,8 @@ interface LoopLayer {
 
 const ONE_KEY = new Float32Array([0])
 const IDENT = new THREE.Matrix4()
-const clipMetaMap = new WeakMap<THREE.AnimationClip, ClipMeta>()
+/** 每个 three 动作对应的模型数据：事件从这里取（动作表、默认动作那些查询在 modelFacts.ts） */
+const clipSource = new WeakMap<THREE.AnimationClip, AnimationData>()
 
 function createTrackInterpolant(track: THREE.KeyframeTrack): THREE.Interpolant {
   switch (track.getInterpolation()) {
@@ -159,7 +146,7 @@ export function buildThreeClip(
   }
 
   const clip = new THREE.AnimationClip(a.state || a.name, a.duration, tracks)
-  clipMetaMap.set(clip, { loop: a.loop, src: a })
+  clipSource.set(clip, a)
   return clip
 }
 
@@ -246,71 +233,8 @@ export class ModelAnimationController {
         }
       }
       // the layer starts at its default weight, where Refresh connects it to the layer mixer
-      this.loop = { clip: clipIndex, events: clipMetaMap.get(clip)?.src.events ?? [], tracks, weight: layer.weight, time: 0 }
+      this.loop = { clip: clipIndex, events: clipSource.get(clip)?.events ?? [], tracks, weight: layer.weight, time: 0 }
     }
-  }
-
-  getOrderedAnimations(): AnimationItemInfo[] {
-    const exprClips = new Set<number>()
-    const order: number[] = []
-    for (const L of this.model.layers) {
-      if (L.index === 0) {
-        L.states.forEach((s) => {
-          if (s.clip >= 0 && !order.includes(s.clip)) order.push(s.clip)
-        })
-      } else {
-        L.states.forEach((s) => {
-          if (s.clip >= 0) exprClips.add(s.clip)
-        })
-      }
-    }
-    this.clips.forEach((_c, i) => {
-      if (!order.includes(i) && !exprClips.has(i)) order.push(i)
-    })
-    return order.map((i) => {
-      const clip = this.clips[i]
-      const meta = clipMetaMap.get(clip)
-      return {
-        index: i,
-        name: clip.name,
-        duration: clip.duration,
-        loop: !!meta?.loop,
-      }
-    })
-  }
-
-  getDefaultClipIndex(): number {
-    const def = this.model.layers.find((l) => l.index === 0)
-    const defClip = def ? (def.states.find((s) => s.name === def.default)?.clip ?? -1) : -1
-    if (defClip >= 0) return defClip
-    return this.clips.findIndex((c) => clipMetaMap.get(c)?.loop)
-  }
-
-  getExpressionChannels(): ExpressionChannelInfo[] {
-    const channels: ExpressionChannelInfo[] = []
-    for (const L of this.model.layers) {
-      if (L.index === 0 || L.weight > 0) continue
-      for (const s of L.states) {
-        if (s.clip < 0) continue
-        const clip = this.clips[s.clip]
-        const meta = clipMetaMap.get(clip)
-        if (!meta) continue
-        const src = meta.src
-        // The game reads these clips as lookup tables: pattern i shows the pose at (i - 1) / 3 s
-        const count = Math.round(src.duration * 3)
-        const steps: number[] = []
-        for (let k = 0; k < count; k++) steps.push(k / 3)
-        if (steps.length > 0) {
-          channels.push({
-            layerIndex: L.index,
-            label: L.name.replace(' Layer', ''),
-            clipIndex: s.clip,
-            steps,
-          })
-        }
-      }
-    }
-    return channels
   }
 
   resetPose(): void {
@@ -532,7 +456,7 @@ export class ModelAnimationController {
 
   private mainEvents(): AnimationEventData[] {
     const c = this.clips[this.clipIndex]
-    return (c && clipMetaMap.get(c)?.src.events) || []
+    return (c && clipSource.get(c)?.events) || []
   }
 
   /**

@@ -9,8 +9,9 @@ export default defineConfig({
     host: "0.0.0.0",
     port: 6005,
     watch: {
-      // scripts/ 和 out/ 只在命令行里用，页面不引用：别让它们的临时文件把开发服务器的监听弄崩
-      ignored: ["**/scripts/**", "**/out/**"],
+      // 这些地方的临时文件不用看：编辑器/工具写文件时会先建 .xxx.<pid>.<uuid>.tmpdir 再改名，
+      // Windows 上这种目录一旦被删掉，监听就报 EBUSY 把开发服务器带崩（scripts/、out/ 页面本来也不引用）
+      ignored: ["**/scripts/**", "**/out/**", "**/.*.tmpdir/**", "**/*.tmp"],
     },
   },
 });

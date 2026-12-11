@@ -63,6 +63,12 @@ export interface ShaderPropDef {
   tex: string | null
 }
 
+/**
+ * 一个着色器变体的缓存键，由 `ShaderLib.variant()` 造（形如 `MT_Standard1st_0.json`）。
+ * 带上品牌类型只为一件事：它是"变体的键"，不是着色器名，别和 `shaderName` 混用。
+ */
+export type ShaderVariantKey = string & { readonly __brand: 'ShaderVariantKey' }
+
 export interface ShaderVariantData {
   shader: string
   blob: number
@@ -119,7 +125,8 @@ export interface StencilStateData {
 }
 
 export interface MaterialPassData {
-  shader: string
+  /** 这个 pass 用的着色器变体（见 `ShaderVariantKey`） */
+  shader: ShaderVariantKey
   lightMode: string
   cull: number
   zWrite: number
@@ -280,11 +287,25 @@ export interface TransparentClusterData {
   renderers: number[]
 }
 
+/**
+ * 解码过程中能跳过、但值得让人知道的问题：某张贴图解不开（它会变成一张兜底贴图）、某个动作读不出来
+ * （它不在动作表里）、某个材质的 pass 找不到着色器变体（这个 pass 不画）。
+ */
+export interface BuildProblem {
+  kind: 'texture' | 'clip' | 'monoBehaviour' | 'shader'
+  /** 出问题的对象的名字：贴图名、动作名、材质名 */
+  subject: string
+  message: string
+}
+
 export interface BuiltModel {
   model: ModelData
   bin: ArrayBuffer
   textures: Map<string, DecodedTextureBuffer>
-  shaders: Map<string, ShaderVariantData>
+  /** 只含这个模型用到的变体：跨线程交给别人时不必带上整份共享着色器库 */
+  shaders: Map<ShaderVariantKey, ShaderVariantData>
+  /** 解码时跳过的部分，按出现的先后 */
+  problems: BuildProblem[]
 }
 
 // ─── Viewer 引擎配置与运行状态 ──────────────────────────────────────────────
@@ -327,6 +348,62 @@ export type ModelViewPreset = 'front' | 'side' | 'top'
 /** The default view or one of the standard views */
 export type ModelViewKey = ModelViewPreset | 'default'
 
+/** 增强渲染的开关与强度。缺省值在 `enhance/enhancedRender.ts`（`DEFAULT_ENHANCED_RENDER_SETTINGS`） */
+export interface EnhancedRenderSettings {
+  /** 增强渲染；关闭时模型按原版着色器绘制 */
+  enabled: boolean
+  /**
+   * 阴影强度 0–1：1 时被遮住的受光面完全退回到材质的暗面色（游戏的查看器光源是 0.2）。模型落在地面上的
+   * 阴影由同一个强度给出，深度与模型自己的阴影观感一致；0 为两者都不显示
+   */
+  shadowStrength: number
+  /** 高光强度 0–1：在游戏的高光之上再叠加一个同色的 GGX 高光，0 为不叠加 */
+  specularStrength: number
+  /** 边缘光强度 0–1：环境在轮廓边缘上的反射，0 为不显示 */
+  rimLight: number
+  /** 遮蔽强度 0–1：褶皱和部件相接处的环境光遮蔽，0 为不显示 */
+  occlusion: number
+}
+
+/**
+ * 查看器的设置：页面持有，整份推给引擎（`ModelViewerEngine.apply`）。
+ * 每个字段都是"想要的样子"，引擎自己判断要不要真的动手（幂等），所以页面可以每次变化都全量推一遍。
+ */
+export interface ViewerSettings {
+  playing: boolean
+  speed: number
+  /** 正在播的动作，`-1` 是绑定姿势 */
+  clipIndex: number
+  looping: boolean
+  autoRotate: boolean
+  showGrid: boolean
+  showSkeleton: boolean
+  scaleMode: ModelScaleMode
+  /** 显示模型的哪一组可选部件（霜奶仙的糖饰） */
+  visibilityGroup: number
+  /** 光照：只写要改的那几项，其余保持引擎当前的值 */
+  lighting: Partial<LightingSettings>
+  enhanced: EnhancedRenderSettings
+}
+
+export type ViewerStatus = 'idle' | 'loading' | 'ready' | 'error'
+
+/** 引擎此刻的状态：设置的实际值 + 加载状态 + 它自己算出来的视角 */
+export interface ViewerState extends Omit<ViewerSettings, 'lighting'> {
+  /** 当前生效的完整光照设置 */
+  lighting: LightingSettings
+  status: ViewerStatus
+  /** `status` 为 `error` 时的说明 */
+  error: string | null
+  /**
+   * 相机在哪个标准视角上：默认视角或三个预置；转过之后、自动旋转时是 null。
+   * 平滑转到某个视角的过程里给的是目的地，所以高亮不会在动画中间闪掉
+   */
+  viewKey: ModelViewKey | null
+  /** 正在显示的模型；没有时为 null */
+  model: LoadedModelInfo | null
+}
+
 export interface ViewerEngineOptions {
   /** 远程资源根地址，默认来自 config.ts */
   baseUrl?: string
@@ -344,7 +421,12 @@ export interface ViewerEngineOptions {
   lighting?: Partial<LightingSettings>
   /** 错误回调 */
   onError?: (error: Error) => void
-  /** 渲染扩展（如增强渲染，见 enhance/enhancedRender）；缺省时引擎只按原版渲染 */
+  /**
+   * 增强渲染的设置。给了就由引擎自己构造、配置和释放那个扩展（页面不必再持有它），
+   * 之后用 `setEnhanced` / `apply({ enhanced })` 改。
+   */
+  enhanced?: Partial<EnhancedRenderSettings>
+  /** 渲染扩展（如别的叠加层）；引擎负责在 `dispose` 里释放它。给了它就忽略 `enhanced` */
   extension?: ViewerExtension
 }
 
@@ -353,9 +435,14 @@ export interface ViewerFrameContext {
   renderer: THREE.WebGLRenderer
   scene: THREE.Scene
   camera: THREE.PerspectiveCamera
-  /** 当前模型的根节点；没有模型时为 null */
+  /** 当前模型的根节点；没有模型时为 null。一个场景里有很多模型时（队伍）是它们共同的父节点 */
   root: THREE.Group | null
-  /** 模型在默认动作全程的包围盒（根节点空间）；没有模型时为空包围盒 */
+  /**
+   * `root` 里可画的东西变过几次：模型挂上、放掉、换一只都加一。扩展据此决定要不要重新收集部件，
+   * 不必每帧遍历，也不会被"数量没变"骗过去
+   */
+  stageVersion: number
+  /** 模型在默认动作全程的包围盒（根节点空间）；没有模型时为空包围盒。多模型时是它们的并集 */
   bounds: THREE.Box3
   /** 指向光源的方向（世界空间），即模型着色器计算光照用的那一个 */
   lightDir: THREE.Vector3
@@ -370,6 +457,17 @@ export interface ViewerFrameContext {
  */
 export interface ViewerExtension {
   beforeFrame(frame: ViewerFrameContext): void
+  /** 引擎释放自己时调用：扩展的渲染目标、材质、贴图在这里释放 */
+  dispose?(): void
+}
+
+/** 模型的一条坐标轴在相机里朝哪：x 向右、y 向上、depth 朝向相机，各在 -1..1 */
+export interface ViewAxis {
+  /** 这个方向对应的标准视角 */
+  key: ModelViewPreset
+  x: number
+  y: number
+  depth: number
 }
 
 export interface AnimationItemInfo {
@@ -404,6 +502,8 @@ export interface LoadedModelInfo {
    * it can be polled every frame. Null when no shader samples the texture by mesh UVs.
    */
   meshUvEdges: (textureIndex: number) => Float32Array | null
+  /** 解码时跳过的部分（贴图解不开、动作读不出来、pass 找不到变体）：正常模型为空 */
+  problems: BuildProblem[]
 }
 
 /** A texture of a loaded model, as uploaded to the GPU */

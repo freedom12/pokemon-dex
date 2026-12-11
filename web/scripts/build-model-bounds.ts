@@ -10,12 +10,14 @@
  */
 import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { buildModel } from '../src/model3d/builder/modelBuilder'
-import { ShaderLib } from '../src/model3d/builder/shaderLib'
-import { DEFAULT_MODEL_VIEWER_BASE, getModelViewerBaseUrl } from '../src/model3d/config'
+import {
+  DEFAULT_MODEL_VIEWER_BASE,
+  getModelViewerBaseUrl,
+  ModelLibrary,
+  type AssetTransport,
+} from '../src/model3d/decode'
 import { encodeBounds } from '../src/model3d/lineup/bounds'
 import { measureModel } from '../src/model3d/lineup/measureModel'
-import type { CatalogModelEntry, ModelCatalog } from '../src/model3d/types'
 import { getDataDir, getDirname, parseArgs, readJson, writeJson } from './lib/utils'
 
 type Bounds = Record<string, number[]>
@@ -27,23 +29,19 @@ const slice = typeof args.slice === 'string' ? args.slice.split('/').map(Number)
 
 // 给了 --base 才用它，不然不碰 import.meta.env（脚本里没有）
 const base = getModelViewerBaseUrl((args.base as string) ?? DEFAULT_MODEL_VIEWER_BASE)
-const bundles = `${base}bundles/`
 
-// 本地的那一份：模型和着色器都从磁盘读
-if (typeof args.local === 'string') {
-  const local = resolve(args.local)
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = String(input)
-    if (!url.startsWith(base)) throw new Error(`unexpected url ${url}`)
-    return new Response(readFileSync(resolve(local, url.slice(base.length))))
-  }) as typeof fetch
-}
+// 本地的那一份：模型和着色器都从磁盘读，不进网络
+const local = typeof args.local === 'string' ? resolve(args.local) : null
+const transport: AssetTransport | undefined = local
+  ? {
+      fetchBinary: async (url) => {
+        if (!url.startsWith(base)) throw new Error(`unexpected url ${url}`)
+        return new Uint8Array(readFileSync(resolve(local, url.slice(base.length))))
+      },
+    }
+  : undefined
 
-const catalog: ModelCatalog =
-  typeof args.local === 'string'
-    ? JSON.parse(readFileSync(resolve(args.local, 'catalog.json'), 'utf-8'))
-    : await (await fetch(`${base}catalog.json`)).json()
-const byName = new Map<string, CatalogModelEntry>(catalog.models.map((m) => [m.name, m]))
+const library = new ModelLibrary({ baseUrl: base, transport })
 
 // dex 用到的模型：图鉴里每一只的，有独立雌性模型的也算
 const rows = readJson<{ m?: string; mf?: string }[]>(resolve(getDataDir(import.meta.url), 'pokemon.json')) ?? []
@@ -61,14 +59,12 @@ const fresh: Bounds = {}
 const failed: string[] = []
 const t0 = performance.now()
 let done = 0
-const lib = await ShaderLib.load(bundles + catalog.shaders)
 for (const [i, name] of names.entries()) {
   if (slice && i % slice[1] !== slice[0]) continue
   if (measured[name]) continue
   try {
-    const entry = byName.get(name)
-    if (!entry) throw new Error('catalog.json 里没有这个模型')
-    const { idle, roar } = measureModel(await buildModel(entry, bundles, lib))
+    const { built } = await library.load(name)
+    const { idle, roar } = measureModel(built)
     fresh[name] = encodeBounds({ idle, roar: roar?.extent ?? null })
   } catch (err) {
     failed.push(`${name}: ${err instanceof Error ? err.message : String(err)}`)

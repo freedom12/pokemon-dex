@@ -1,5 +1,5 @@
-import { fetchBinary } from '../config'
-import type { ShaderPropDef, ShaderVariantData } from '../types'
+import { defaultTransport, type AssetTransport } from '../config'
+import type { ShaderPropDef, ShaderVariantData, ShaderVariantKey } from '../types'
 import { decodeUtf8, lz4Decompress } from '../unity/binaryReader'
 import { AssetEnv, CID } from '../unity/serializedFile'
 import { pathIdKey } from './math'
@@ -199,9 +199,13 @@ export class ShaderLib {
   readonly shaders = new Map<string, ShaderRecord>()
   readonly files = new Map<string, ShaderVariantData>()
 
-  static async load(url: string, signal?: AbortSignal): Promise<ShaderLib> {
+  /** `transport` 缺省是浏览器的 fetch；脚本、测试可以换成别的来源 */
+  static async load(
+    url: string,
+    options: { transport?: AssetTransport; signal?: AbortSignal } = {},
+  ): Promise<ShaderLib> {
     const env = new AssetEnv()
-    env.addBundle(await fetchBinary(url, signal))
+    env.addBundle(await (options.transport ?? defaultTransport).fetchBinary(url, options.signal))
     const lib = new ShaderLib()
     for (const o of env.objects()) {
       if (o.classID !== CID.Shader) continue
@@ -258,9 +262,12 @@ export class ShaderLib {
     return splitAndPatchGlsl(decodeUtf8(src))
   }
 
-  /** Extracts and caches a shader variant JSON descriptor, returning its cache key */
-  variant(s: ShaderRecord, blobIndex: number): string | null {
-    const key = `${s.name.replace(/\//g, '_')}_${blobIndex}.json`
+  /**
+   * Extracts and caches a shader variant JSON descriptor, returning its cache key
+   * （键是变体在这份库里的名字，见 `ShaderVariantKey`）
+   */
+  variant(s: ShaderRecord, blobIndex: number): ShaderVariantKey | null {
+    const key = `${s.name.replace(/\//g, '_')}_${blobIndex}.json` as ShaderVariantKey
     if (this.files.has(key)) return key
     const r = this.extractSource(s, blobIndex)
     if (!r) return null

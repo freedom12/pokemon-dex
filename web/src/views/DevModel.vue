@@ -84,10 +84,17 @@
                 keep-view
                 v-model:shiny="shiny"
                 @loaded="onLoaded"
+                @error="onLoadError"
               />
             </div>
             <TextureInspector :texture="shown?.texture ?? null" :edges="shown?.edges ?? null" />
           </div>
+          <!-- 解码时跳过的部分（贴图解不开、动作读不出来、pass 找不到变体）：正常模型为空 -->
+          <ul v-if="problems.length" class="dev-problems">
+            <li v-for="(problem, i) in problems" :key="i">
+              <code>{{ problem.kind }}</code> {{ problem.subject }}：{{ problem.message }}
+            </li>
+          </ul>
         </template>
         <div v-else class="dev-message">点击左侧任意一只宝可梦</div>
       </section>
@@ -113,7 +120,7 @@
           </button>
         </div>
         <div v-else-if="preview" class="dev-message">
-          {{ texturesPending ? '加载中...' : '这个模型没有贴图' }}
+          {{ texturesPending ? '加载中...' : (loadFailure || '这个模型没有贴图') }}
         </div>
       </section>
     </div>
@@ -203,6 +210,8 @@ const textureIndex = ref(-1)
 const loadedInfo = shallowRef<LoadedModelInfo | null>(null)
 /** 纹理窗口里的一张：选中的那张和它当前的 UV */
 const shown = shallowRef<{ texture: ModelTextureInfo; edges: Float32Array | null } | null>(null)
+/** 这个模型解码时跳过的部分；正常模型为空 */
+const problems = computed(() => loadedInfo.value?.problems ?? [])
 
 const selectedTexture = computed(() => textures.value[textureIndex.value] ?? null)
 const selectedEdges = computed(() => {
@@ -247,6 +256,7 @@ watch(wanted, (next) => {
     loadedInfo.value = null
     shown.value = null
     texturesPending.value = true
+    loadFailure.value = ''
   }
   previewTimer = window.setTimeout(() => {
     preview.value = next
@@ -262,12 +272,23 @@ function onLoaded(info: LoadedModelInfo) {
   loadedInfo.value = info
   textures.value = [...info.textures].sort(byName)
   texturesPending.value = false
+  loadFailure.value = ''
   // 每换一个模型都从第一张贴图看起
   textureIndex.value = info.textures.length ? 0 : -1
   // 视图这时已经挂好，可以跟着它的帧刷新 UV 线
   stopFrames()
   stopFrames = viewerRef.value?.onFrame(onFrame) ?? (() => {})
 }
+
+/** 模型加载失败：页面这边也得收起"加载中"，并说明是哪一只没出来 */
+function onLoadError(message: string) {
+  texturesPending.value = false
+  textures.value = []
+  shown.value = null
+  loadFailure.value = message
+}
+
+const loadFailure = ref('')
 
 function select(id: string) {
   if (selectedId.value === id) return
@@ -585,6 +606,24 @@ onBeforeUnmount(() => {
 }
 
 .dev-error {
+  color: var(--accent);
+}
+
+/* 解码时跳过的部分：平时不出现 */
+.dev-problems {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 8px 12px;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  color: var(--text2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.dev-problems code {
   color: var(--accent);
 }
 

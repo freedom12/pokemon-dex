@@ -9,7 +9,16 @@
 // 模型的画法只有这一份。
 
 import * as THREE from 'three'
-import type { BuiltModel, MeshData, ModelData, ModelTextureInfo, PreparedShader, TextureInfo } from '../types'
+import type {
+  BuiltModel,
+  MeshData,
+  ModelData,
+  ModelTextureInfo,
+  PreparedShader,
+  ShaderVariantKey,
+  TextureInfo,
+} from '../types'
+import { readModelFacts, type ModelFacts } from '../modelFacts'
 import {
   buildThreeClip,
   ModelAnimationController,
@@ -17,6 +26,7 @@ import {
   type RuntimeMeshPartUserData,
   type SortKey,
 } from './animationController'
+import { createDrawPart } from './drawPart'
 import {
   buildUnityMaterial,
   createDataTextureFromBuffer,
@@ -35,8 +45,8 @@ interface Disposable {
 
 type UnityMesh = THREE.Mesh<THREE.BufferGeometry, THREE.RawShaderMaterial>
 
-/** The only shader that discards everything below the model's origin */
-export const GROUND_CUT_SHADER = 'MT/GroundEffect1st'
+/** The only shader that discards everything below the model's origin（定义在 modelFacts，那里不依赖 three） */
+export { GROUND_CUT_SHADER } from '../modelFacts'
 
 /**
  * What a scene gives every model it shows: the light and the clock they are drawn with, Unity's fallback textures,
@@ -48,7 +58,7 @@ export class ModelEnvironment {
   private readonly shaderCache = new Map<string, PreparedShader>()
 
   /** The shader variant `key` as a three-ready program, for the models that draw with it */
-  shader(built: BuiltModel, key: string): PreparedShader | null {
+  shader(built: BuiltModel, key: ShaderVariantKey): PreparedShader | null {
     const cached = this.shaderCache.get(key)
     if (cached) return cached
     const variant = built.shaders.get(key)
@@ -66,6 +76,8 @@ export class ModelEnvironment {
 /** One built model in a scene: ready to be drawn, and animated through `anim` */
 export interface MountedModel {
   name: string
+  /** what the model's own data says about its clips; no pose needed (modelFacts.ts) */
+  facts: ModelFacts
   root: THREE.Group
   /** The skeleton, in the model's node order (`ModelData.nodes`) */
   nodes: THREE.Bone[]
@@ -82,87 +94,6 @@ export interface MountedModel {
   /** The files of `textures`, in the same order */
   textureFiles: string[]
   tris: number
-}
-
-const IDENT = new THREE.Matrix4()
-
-function setMatUniform(u: THREE.IUniform<unknown> | undefined, m: THREE.Matrix4): void {
-  if (!u) return
-  if (u.value instanceof THREE.Matrix4) {
-    u.value.copy(m)
-  } else {
-    u.value = m.elements
-  }
-}
-
-/** The scratch of the per-draw upload; a draw reads each of them straight after writing it */
-const tmpM = new THREE.Matrix4()
-const tmpVP = new THREE.Matrix4()
-const tmpW2O = new THREE.Matrix4()
-const tmpOrig = new THREE.Matrix4()
-const tmpSize = new THREE.Vector2()
-
-/**
- * What one mesh part uploads before every draw it is drawn in: Unity's built-in uniforms — the camera's matrices,
- * the light, the clock —, its skinning switch, and the values of its property block. `cam` is the camera the part is
- * drawn with, so a pass of the scene's own that draws the part with another camera gets the same skinning and
- * material values for that camera.
- */
-function uploadDraw(
-  meshObj: UnityMesh,
-  renderer: THREE.WebGLRenderer,
-  cam: THREE.Camera,
-  originNode: THREE.Bone | null,
-  env: ModelEnvironment,
-): void {
-  const u = meshObj.material.uniforms
-  const d = meshObj.userData as RuntimeMeshPartUserData
-  const light = env.light
-  const o2w = d.skinned ? IDENT : d.node.matrixWorld
-  setMatUniform(u.hlslcc_mtx4x4unity_ObjectToWorld, o2w)
-  if (u.hlslcc_mtx4x4unity_WorldToObject) {
-    setMatUniform(u.hlslcc_mtx4x4unity_WorldToObject, tmpW2O.copy(o2w).invert())
-  }
-  // Unity passes (1, 1, 1, 1), with w = -1 on a mirrored transform; MT/Bump scales the bitangent by w
-  if (u.unity_WorldTransformParams) {
-    ;(u.unity_WorldTransformParams.value as THREE.Vector4).set(1, 1, 1, o2w.determinant() < 0 ? -1 : 1)
-  }
-  setMatUniform(u.hlslcc_mtx4x4unity_MatrixVP, tmpVP.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse))
-  setMatUniform(u.hlslcc_mtx4x4unity_MatrixV, cam.matrixWorldInverse)
-  setMatUniform(u.hlslcc_mtx4x4unity_MatrixInvV, cam.matrixWorld)
-  setMatUniform(u.hlslcc_mtx4x4glstate_matrix_projection, cam.projectionMatrix)
-  setMatUniform(u.hlslcc_mtx4x4unity_MatrixMV, tmpM.multiplyMatrices(cam.matrixWorldInverse, o2w))
-  if (u.hlslcc_mtx4x4_worldToOrigin) {
-    setMatUniform(u.hlslcc_mtx4x4_worldToOrigin, originNode ? tmpOrig.copy(originNode.matrixWorld).invert() : IDENT)
-  }
-  if (u._WorldSpaceCameraPos) (u._WorldSpaceCameraPos.value as THREE.Vector3).copy(cam.position)
-  if (u._WorldSpaceLightPos0) {
-    ;(u._WorldSpaceLightPos0.value as THREE.Vector4).set(light.worldDir.x, light.worldDir.y, light.worldDir.z, 0)
-  }
-  if (u._LightColor0) (u._LightColor0.value as THREE.Vector4).copy(light.color)
-  if (u._GlobalLightCoefficient) u._GlobalLightCoefficient.value = light.lightCoefficient
-  if (u._GlobalAntiGlare) u._GlobalAntiGlare.value = light.antiGlare
-  const time = light.time
-  if (u._Time) {
-    ;(u._Time.value as THREE.Vector4).set(time / 20, time, time * 2, time * 3)
-  }
-  if (u._SinTime) {
-    ;(u._SinTime.value as THREE.Vector4).set(Math.sin(time / 8), Math.sin(time / 4), Math.sin(time / 2), Math.sin(time))
-  }
-  if (u._CosTime) {
-    ;(u._CosTime.value as THREE.Vector4).set(Math.cos(time / 8), Math.cos(time / 4), Math.cos(time / 2), Math.cos(time))
-  }
-  if (u._ProjectionParams && cam instanceof THREE.PerspectiveCamera) {
-    ;(u._ProjectionParams.value as THREE.Vector4).set(1, cam.near, cam.far, 1 / cam.far)
-  }
-  if (u._ScreenParams) {
-    const s = renderer.getSize(tmpSize)
-    ;(u._ScreenParams.value as THREE.Vector4).set(s.x, s.y, 1 + 1 / s.x, 1 + 1 / s.y)
-  }
-  u.u_skinned.value = d.skinned ? 1 : 0
-  u.u_boneTex.value = d.boneTex || env.defaults.black
-  d.block.apply(u)
-  meshObj.material.uniformsNeedUpdate = true
 }
 
 /** The skeleton as the clips address it: a bone per node under one root, each remembering its rest transform */
@@ -341,6 +272,8 @@ export function mountModel(built: BuiltModel, env: ModelEnvironment): MountedMod
         const matUd = mat.userData as MaterialUserData
         mesh.frustumCulled = false
         mesh.renderOrder = matUd.queue * 10 + pi
+        // 绘制协议：主通道和增强渲染的替身网格都调同一个 part.upload
+        const part = createDrawPart({ mesh, originNode, env })
         const partUd: RuntimeMeshPartUserData = {
           skinned: !!skin,
           node: nodes[md.node],
@@ -348,10 +281,11 @@ export function mountModel(built: BuiltModel, env: ModelEnvironment): MountedMod
           submesh: sm,
           sort,
           block,
+          part,
         }
         mesh.userData = partUd
         mesh.onBeforeRender = (renderer, _scene, cam) => {
-          uploadDraw(mesh, renderer, cam, originNode, env)
+          part.upload(renderer, cam)
         }
         group.add(mesh)
         parts.push(mesh)
@@ -380,6 +314,7 @@ export function mountModel(built: BuiltModel, env: ModelEnvironment): MountedMod
 
   return {
     name: model.name,
+    facts: readModelFacts(model),
     root,
     nodes,
     anim,
@@ -413,6 +348,40 @@ export function preload(
   void renderer.compileAsync(scene, camera).catch(() => {})
 }
 
+/** 把一个模型放进场景要的东西：挂到哪、显示哪组部件、播不播动作、要不要先交给 GPU */
+export interface MountIntoOptions {
+  built: BuiltModel
+  /** 场景的光与时钟、内建贴图：模型画法的一半 */
+  env: ModelEnvironment
+  /** 挂到哪个父节点；不给就只造不挂 */
+  parent?: THREE.Object3D
+  /** 挂上时的可见性：队伍先藏起来，等排进队伍（缺省可见） */
+  visible?: boolean
+  /** 显示模型的哪一组可选部件（霜奶仙的糖饰） */
+  visibilityGroup?: number
+  /** 播它自己的默认动作（缺省播）；静态道具传 false，停在绑定姿势 */
+  playDefaultClip?: boolean
+  /** 整个模型的缩放（超极巨化的模型在数据里只有实际大小的十分之一） */
+  scale?: number
+  /** 进画面前先把贴图与着色器交给 GPU；给了才做，而且要在挂进场景之后 */
+  preload?: { renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.Camera }
+}
+
+/**
+ * Puts a built model into a scene: 造好 → 设部件组 → 播默认动作 → 缩放/可见性 → 挂上 → 预编译。
+ * 查看器、大小对比的队伍、地上的精灵球都走这里，于是这个顺序只有一份。
+ */
+export function mountInto(options: MountIntoOptions): MountedModel {
+  const model = mountModel(options.built, options.env)
+  if (options.visibilityGroup !== undefined) model.anim.visibilityGroupIndex = options.visibilityGroup
+  if (options.playDefaultClip !== false) model.anim.playClip(model.facts.defaultClip)
+  if (options.scale !== undefined) model.root.scale.setScalar(options.scale)
+  if (options.visible !== undefined) model.root.visible = options.visible
+  options.parent?.add(model.root)
+  if (options.preload) preload(model, options.preload.renderer, options.preload.scene, options.preload.camera)
+  return model
+}
+
 /**
  * Puts the distances the transparent parts of a mounted model are drawn by where they stand for `camera`: the
  * game's cluster order (`RenderPriority`). A scene calls it for each of its models in its `onBeforeRender`, and
@@ -442,6 +411,8 @@ export interface PoseRig {
   root: THREE.Group
   nodes: THREE.Bone[]
   anim: ModelAnimationController
+  /** what the model's own data says about its clips (modelFacts.ts) */
+  facts: ModelFacts
 }
 
 /**
@@ -473,6 +444,7 @@ export function createPoseRig(built: BuiltModel): PoseRig {
     root,
     nodes,
     anim: new ModelAnimationController(model, root, nodes, meshes, clips),
+    facts: readModelFacts(model),
   }
 }
 

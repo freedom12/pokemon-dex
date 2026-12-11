@@ -32,27 +32,15 @@
 
 import * as THREE from 'three'
 import type { MaterialUserData } from '../renderer/materialFactory'
-import type { ViewerExtension, ViewerFrameContext } from '../types'
+import { drawPartOf, type DrawPart } from '../renderer/drawPart'
+import type { EnhancedRenderSettings, ViewerExtension, ViewerFrameContext } from '../types'
 import { CASTER_FS, ENH_UNIFORMS, patchEnhancedShaders } from './enhancedShader'
 import { GROUND_REACH, GroundShadow, luminanceOf } from './groundShadow'
 import { FILTER_FS, OCCLUSION_FS, OCCLUSION_MAX_SLICES, SCREEN_VS, SURFACE_FS, TEMPORAL_FS } from './passShaders'
 import { ShadowMap } from './shadowMap'
 
-export interface EnhancedRenderSettings {
-  /** 增强渲染；关闭时模型按原版着色器绘制 */
-  enabled: boolean
-  /**
-   * 阴影强度 0–1：1 时被遮住的受光面完全退回到材质的暗面色（游戏的查看器光源是 0.2）。模型落在地面上的
-   * 阴影由同一个强度给出，深度与模型自己的阴影观感一致；0 为两者都不显示
-   */
-  shadowStrength: number
-  /** 高光强度 0–1：在游戏的高光之上再叠加一个同色的 GGX 高光，0 为不叠加 */
-  specularStrength: number
-  /** 边缘光强度 0–1：环境在轮廓边缘上的反射，0 为不显示 */
-  rimLight: number
-  /** 遮蔽强度 0–1：褶皱和部件相接处的环境光遮蔽，0 为不显示 */
-  occlusion: number
-}
+// 设置的类型在 types.ts（它是查看器公共面的一部分），这里再导出一份省得到处换 import
+export type { EnhancedRenderSettings }
 
 type UnityMaterial = THREE.RawShaderMaterial
 type UnityMesh = THREE.Mesh<THREE.BufferGeometry, UnityMaterial>
@@ -167,7 +155,8 @@ function shadeRatioOf(uniforms: Record<string, THREE.IUniform>): number | null {
 }
 
 interface EnhancedPart {
-  mesh: UnityMesh
+  /** the part's draw protocol: its mesh, and what it uploads before a pass draws it */
+  draw: DrawPart
   original: UnityMaterial
   /** null for a shader the patch does not hook into: the part keeps its original material */
   enhanced: UnityMaterial | null
@@ -175,14 +164,6 @@ interface EnhancedPart {
   caster: UnityMesh | null
   /** draws the part's depth and normal from the main camera, for the occlusion; null where the caster is */
   depth: UnityMesh | null
-}
-
-/** Whether the object and all its ancestors are visible, i.e. whether the viewer draws it this frame */
-function shownIn(object: THREE.Object3D): boolean {
-  for (let o: THREE.Object3D | null = object; o; o = o.parent) {
-    if (!o.visible) return false
-  }
-  return true
 }
 
 export class EnhancedRender implements ViewerExtension {
@@ -272,12 +253,13 @@ export class EnhancedRender implements ViewerExtension {
   private modelShade = DEFAULT_SHADE_RATIO
 
   private parts: EnhancedPart[] = []
-  private root: THREE.Group | null = null
+  /** 这些部件是从哪个根节点、哪一版舞台收集来的（见 `ViewerFrameContext.stageVersion`） */
+  private stageRoot: THREE.Group | null = null
+  private stageVersion = -1
   /** whether the current model has its enhanced materials and stand-ins (built on the first enhanced frame) */
   private built = false
   /** whether the parts draw with their enhanced materials now */
   private active = false
-  private frame: ViewerFrameContext | null = null
   private disposed = false
 
   /** the occlusion's average over the frames: whether the last frame left one to go on with */
@@ -351,11 +333,9 @@ export class EnhancedRender implements ViewerExtension {
     this.passScene.add(this.passMesh)
   }
 
-  /**
-   * 重新收一遍模型：根节点里挂了新的、或者摘掉了旧的之后调用。增强材质会重新建一遍（原来那份释放掉）
-   */
-  remount(): void {
-    this.mount(this.root)
+  /** 现在的设置（一份拷贝：调用方改它不该影响正在画的东西） */
+  getSettings(): EnhancedRenderSettings {
+    return { ...this.settings }
   }
 
   configure(patch: Partial<EnhancedRenderSettings>): void {
@@ -369,16 +349,20 @@ export class EnhancedRender implements ViewerExtension {
 
   beforeFrame(frame: ViewerFrameContext): void {
     if (this.disposed) return
-    this.frame = frame
 
-    if (frame.root !== this.root) this.mount(frame.root)
+    // 舞台换了（根节点换了，或者里面的模型增删/替换）：重新收一遍部件
+    if (frame.root !== this.stageRoot || frame.stageVersion !== this.stageVersion) {
+      this.stageRoot = frame.root
+      this.stageVersion = frame.stageVersion
+      this.mount(frame.root)
+    }
     if (this.active !== this.settings.enabled) {
       if (this.settings.enabled && !this.built) {
         this.build()
         this.built = true
       }
       for (const part of this.parts) {
-        part.mesh.material = this.settings.enabled && part.enhanced ? part.enhanced : part.original
+        part.draw.object.material = this.settings.enabled && part.enhanced ? part.enhanced : part.original
       }
       this.active = this.settings.enabled
       if (!this.active) this.groundShadow.visible = false
@@ -437,7 +421,6 @@ export class EnhancedRender implements ViewerExtension {
     this.casterScene.clear()
     this.depthScene.clear()
     this.parts = []
-    this.root = root
     this.built = false
     this.active = false
     this.hasHistory = false
@@ -446,7 +429,9 @@ export class EnhancedRender implements ViewerExtension {
     root.traverse((object) => {
       const mesh = object as UnityMesh
       if (!mesh.isMesh || !mesh.material?.isRawShaderMaterial) return
-      this.parts.push({ mesh, original: mesh.material, enhanced: null, caster: null, depth: null })
+      // 只收模型网格：它们的绘制协议挂在 userData.part 上（drawPart.ts）
+      const draw = drawPartOf(mesh)
+      if (draw) this.parts.push({ draw, original: mesh.material, enhanced: null, caster: null, depth: null })
     })
   }
 
@@ -467,10 +452,10 @@ export class EnhancedRender implements ViewerExtension {
       if (!material) continue
       if ((original.userData as MaterialUserData).queue < TRANSPARENT_QUEUE) {
         // the game's ShadowCaster pass is Cull Off
-        part.caster = this.createStandIn(part.mesh, material, casterVs, CASTER_FS, THREE.DoubleSide, null)
+        part.caster = this.createStandIn(part.draw, material, casterVs, CASTER_FS, THREE.DoubleSide, null)
         this.casterScene.add(part.caster)
         // the depth and the normal are the surface's own vertex stage, seen from the camera the main draw uses
-        part.depth = this.createStandIn(part.mesh, material, surfaceVs, SURFACE_FS, material.side, null)
+        part.depth = this.createStandIn(part.draw, material, surfaceVs, SURFACE_FS, material.side, null)
         this.depthScene.add(part.depth)
       }
     }
@@ -486,7 +471,7 @@ export class EnhancedRender implements ViewerExtension {
    * its node). The occlusion's neighbourhood is a share of it (`OCCLUSION_RADIUS`).
    */
   private measureGirth(): void {
-    const root = this.root
+    const root = this.stageRoot
     this.modelGirth = 1
     if (!root) return
     root.updateWorldMatrix(true, false)
@@ -494,11 +479,12 @@ export class EnhancedRender implements ViewerExtension {
     const extent = new THREE.Box3()
     for (const part of this.parts) {
       if (!part.caster) continue
-      const { geometry } = part.mesh
+      const { object } = part.draw
+      const { geometry } = object
       // three keeps the box on the geometry, as its own culling does with the sphere
       if (!geometry.boundingBox) geometry.computeBoundingBox()
-      part.mesh.updateWorldMatrix(true, false)
-      this.tmpBox.copy(geometry.boundingBox!).applyMatrix4(this.tmpMatrix).applyMatrix4(part.mesh.matrixWorld)
+      object.updateWorldMatrix(true, false)
+      this.tmpBox.copy(geometry.boundingBox!).applyMatrix4(this.tmpMatrix).applyMatrix4(object.matrixWorld)
       extent.union(this.tmpBox)
     }
     if (extent.isEmpty()) return
@@ -530,11 +516,11 @@ export class EnhancedRender implements ViewerExtension {
   /**
    * A mesh that stands in for the part in one of the extension's own passes and draws with `fragmentShader`, a
    * stage that writes depth and at most the normal. It shares the enhanced material's uniforms and calls the
-   * viewer's own per-draw upload (`mesh.onBeforeRender`), with `camera` or the one it is drawn with, so it gets
-   * the same skinning, object matrix and material values as the surface.
+   * part's draw protocol (`part.upload`), with `camera` or the one it is drawn with, so it gets the same skinning,
+   * object matrix and material values as the surface.
    */
   private createStandIn(
-    mesh: UnityMesh,
+    draw: DrawPart,
     enhanced: UnityMaterial,
     vertexShader: string,
     fragmentShader: string,
@@ -548,11 +534,10 @@ export class EnhancedRender implements ViewerExtension {
       uniforms: enhanced.uniforms,
       side,
     })
-    const standIn = new THREE.Mesh(mesh.geometry, material) as UnityMesh
+    const standIn = new THREE.Mesh(draw.geometry, material) as UnityMesh
     standIn.frustumCulled = false
-    const upload = mesh.onBeforeRender
-    standIn.onBeforeRender = (renderer, _scene, _camera, geometry, drawn, group) => {
-      upload.call(mesh, renderer, this.frame?.scene ?? _scene, camera ?? _camera, geometry, drawn, group)
+    standIn.onBeforeRender = (renderer, _scene, drawnWith) => {
+      draw.upload(renderer, camera ?? drawnWith)
     }
     return standIn
   }
@@ -588,7 +573,7 @@ export class EnhancedRender implements ViewerExtension {
   private drawShadowMap(frame: ViewerFrameContext): void {
     // the viewer hides parts through their group's visibility (optional parts, animation-driven renderers)
     for (const part of this.parts) {
-      if (part.caster) part.caster.visible = shownIn(part.mesh)
+      if (part.caster) part.caster.visible = part.draw.shown()
     }
     this.shadow.update({
       renderer: frame.renderer,
@@ -655,7 +640,7 @@ export class EnhancedRender implements ViewerExtension {
   private drawSurfaces(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
     // the viewer hides parts through their group's visibility (optional parts, animation-driven renderers)
     for (const part of this.parts) {
-      if (part.depth) part.depth.visible = shownIn(part.mesh)
+      if (part.depth) part.depth.visible = part.draw.shown()
     }
     renderer.setRenderTarget(this.surfaceTarget)
     renderer.render(this.depthScene, camera)

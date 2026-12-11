@@ -6,7 +6,7 @@
 // 球也交给后台线程构建（和模型同一个来源）：跳转时会把排着的请求全撤回，撤回了下一次 prepare 再要一次。
 
 import * as THREE from 'three'
-import { disposeModel, type ModelEnvironment, type MountedModel, mountModel, preload } from '../renderer/modelRuntime'
+import { disposeModel, type ModelEnvironment, type MountedModel, mountInto } from '../renderer/modelRuntime'
 import { DEFAULT_HEIGHT } from './frame'
 import { type LineupModelData, ModelSource } from './modelSource'
 
@@ -105,9 +105,13 @@ export class Balls {
   }
 
   private mount(data: LineupModelData): MountedModel {
-    const mounted = mountModel(data.built, this.environment)
-    this.scene.add(mounted.root)
-    preload(mounted, this.renderer, this.scene, this.camera)
-    return mounted
+    return mountInto({
+      built: data.built,
+      env: this.environment,
+      parent: this.scene,
+      // 精灵球是道具：不播动作，停在绑定姿势
+      playDefaultClip: false,
+      preload: { renderer: this.renderer, scene: this.scene, camera: this.camera },
+    })
   }
 }
