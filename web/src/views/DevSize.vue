@@ -102,6 +102,7 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { getModelBounds, getPokemon } from '../data'
 import { decodeBounds, type LineupEntry, type LineupProgress } from '../model3d'
+import { FEMALE_FORM } from '../model3d/lineup/floorLabel'
 import type { Pokemon } from '../types'
 
 /**
@@ -330,6 +331,26 @@ function installExport(): void {
     /** 等该构建的模型都构建完（在页面里等，不用每帧来回问） */
     settle: async () => {
       while ((lineupRef.value?.building() ?? 0) > 0) await new Promise((done) => setTimeout(done, 20))
+    },
+    /** 每只的名牌文字和它到画面正中的时间（秒，从路线起点算）：导出的清单用 */
+    timeline: () => {
+      const times = lineupRef.value?.centreTimes() ?? []
+      return rows.value.map((row, i) => {
+        const entry = entries.value[i]
+        // 名牌上写的就是这个：名字，后面跟形态名 / 「雌性的样子」
+        const shape = [(entry.form ?? '').trim(), entry.female ? FEMALE_FORM : ''].filter(Boolean).join(' ')
+        return {
+          index: i,
+          id: entry.id,
+          name: entry.name,
+          form: entry.form ?? '',
+          female: !!entry.female,
+          gigantamax: !!row.p.isDMax,
+          height: row.p.height,
+          label: shape ? `${entry.name} ${shape}` : entry.name,
+          seconds: times[i] ?? null,
+        }
+      })
     },
   }
 }

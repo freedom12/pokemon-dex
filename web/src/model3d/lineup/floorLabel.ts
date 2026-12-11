@@ -36,7 +36,7 @@ const FONT = '"PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans S
 const INK = '#1f2733'
 const INK_SOFT = '#46525f'
 /** 雌性那一行的形态名：它们自己没有形态名，模型和雄性不一样的就是雌性的样子 */
-const FEMALE_FORM = '雌性的样子'
+export const FEMALE_FORM = '雌性的样子'
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
 

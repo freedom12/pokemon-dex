@@ -218,6 +218,16 @@ export class LineupScene {
     return this.row.building
   }
 
+  /**
+   * 每只宝可梦站在画面正中时，从路线的起点算起要多少秒（导出视频的时间轴清单用）。
+   * 还没排到的、构建失败的给 null
+   */
+  centreTimes(): (number | null)[] {
+    const start = this.row.start
+    if (start === null) return []
+    return this.row.centres().map((centre) => (centre === null ? null : this.track.secondsBetween(start, centre)))
+  }
+
   /** 上一只 / 下一只：滑到挨着的那一只的中间，它吼叫一声，镜头从那儿接着走 */
   step(direction: 1 | -1): void {
     const to = this.row.neighbour(this.index, direction)

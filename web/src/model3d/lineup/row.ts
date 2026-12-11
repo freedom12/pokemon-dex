@@ -153,6 +153,11 @@ export class Row {
     return i
   }
 
+  /** 每只在队伍里的中间位置；还没排到的给 null */
+  centres(): (number | null)[] {
+    return this.stops.map((stop) => stop.slot?.centre ?? null)
+  }
+
   /** 还在构建的模型数（外加精灵球）：导出视频时等它归零，画面才不会缺一只 */
   get building(): number {
     let n = this.balls.loading ? 1 : 0

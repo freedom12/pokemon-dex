@@ -102,11 +102,16 @@ function building(): number {
   return sceneRef.value?.building ?? 0
 }
 
+/** 每只到画面正中的时间（秒，从路线起点算） */
+function centreTimes(): (number | null)[] {
+  return sceneRef.value?.centreTimes() ?? []
+}
+
 function step(direction: 1 | -1) {
   sceneRef.value?.step(direction)
 }
 
-defineExpose({ seek, seekStart, seekEnd, step, setManual, stepFrame, building })
+defineExpose({ seek, seekStart, seekEnd, step, setManual, stepFrame, building, centreTimes })
 </script>
 
 <style scoped>
