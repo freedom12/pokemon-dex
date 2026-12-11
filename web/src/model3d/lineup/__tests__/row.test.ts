@@ -3,15 +3,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { type ModelBounds, type ModelExtent } from '../bounds'
 import { Row, type RowOptions, type Shown } from '../row'
-import { frameEdge } from '../track'
+import { DEFAULT_HEIGHT, frameEdge, GIGANTAMAX_HEIGHT } from '../track'
 
-const STOP = { centre: 0, left: 0, right: 0, gap: 0, before: 0, after: 0 }
+const STOP = { centre: 0, left: 0, right: 0, gap: 0, height: DEFAULT_HEIGHT, push: 0, base: DEFAULT_HEIGHT }
 
 /** 后台线程的替身：精灵球的请求一直不回来 */
 const source = { cancelAll() {}, load: () => new Promise<never>(() => {}) }
 
 function emptyRow(): Row {
-  return new Row({ source, onChange() {} } as unknown as RowOptions)
+  return new Row({ source, onChange() {}, floorDepth: 2.9 } as unknown as RowOptions)
 }
 
 /**
@@ -20,9 +20,7 @@ function emptyRow(): Row {
  */
 function rowOf(centres: (number | null | 'failed')[], anchor = 0, unbuilt: number[] = []): Row {
   const row = emptyRow()
-  row.setEntries(
-    centres.map((_, i) => ({ id: String(i), name: String(i), height: '', model: `m${i}`, group: 0 })),
-  )
+  row.setEntries(centres.map((_, i) => ({ id: String(i), name: String(i), height: '', model: `m${i}`, group: 0 })))
   let edge = 0
   const stops = row['stops']
   centres.forEach((centre, i) => {
@@ -129,7 +127,8 @@ test('有构建阶段量的包围盒：队伍一交进来就整条排开，不�
   // 目标在 0，两边各隔两米一只
   assert.deepEqual(centres(row), [-2, 0, 2, 4, 6])
   assert.deepEqual(row['placed'], { first: 0, last: 4 })
-  assert.equal(row.at(3)!.frame!.height, 1 / 0.72)
+  // 一米高的：比标准画面矮，还是按标准画面算
+  assert.equal(row.at(3)!.frame!.height, DEFAULT_HEIGHT)
   row.reset(0)
   assert.deepEqual(centres(row), [0, 2, 4, 6, 8])
   // 都构建出来之前镜头不越过去
@@ -153,7 +152,7 @@ test('没量的那一只挡着：它后面的即使量过也先不排', () => {
   assert.equal(row.limit(3, 16, null, 2), 3)
 })
 
-test('超极巨化的放大十倍了再排；要退远才装得下的进轨道', () => {
+test('超极巨化的放大十倍了再排；画面按十倍的标准，排好的都铺进轨道', () => {
   const tall: ModelBounds = { idle: box([-0.05, 0, -0.05], [0.05, 1, 0.05]), roar: null }
   const row = emptyRow()
   row.setEntries([entryOf(0, small), entryOf(1, tall, true), entryOf(2, small)])
@@ -161,13 +160,23 @@ test('超极巨化的放大十倍了再排；要退远才装得下的进轨道',
   // 放大十倍：宽 1 米、高 10 米
   assert.equal(row.at(1)!.scale, 10)
   assert.equal(row.at(1)!.frame!.half, 0.5)
-  assert.equal(row.at(1)!.frame!.height, 10 / 0.72)
-  const stages = row.stages()
-  assert.equal(stages.length, 1)
-  assert.equal(stages[0].height, 10 / 0.72)
-  // 构建失败的那只是块空地，镜头不为它退远
+  // 镜头按十倍的标准画面看，矮的也按这里算
+  assert.equal(row.at(1)!.frame!.base, GIGANTAMAX_HEIGHT)
+  assert.equal(row.at(1)!.frame!.height, GIGANTAMAX_HEIGHT)
+  const bands = row.bands()
+  assert.equal(bands.length, 3)
+  assert.equal(bands[1].height, GIGANTAMAX_HEIGHT)
+  assert.equal(bands[0].base, DEFAULT_HEIGHT)
+  assert.equal(bands[1].base, GIGANTAMAX_HEIGHT)
+  // 前后位置：一般大小的站在队伍线上，超极巨化那一批整批往前挪（免得背后的转角切进身体）
+  assert.equal(bands[0].push, 0)
+  assert.ok(bands[1].push > 5, `${bands[1].push}`)
+  // 和一般大小的之间留出的空地：画面半宽要变那么多，就留那么宽
+  assert.deepEqual([bands[1].left, bands[1].right], [row.at(1)!.slot!.left, row.at(1)!.slot!.right])
+  assert.ok(bands[1].left - bands[0].right > 25, `${bands[1].left - bands[0].right}`)
+  // 构建失败的那只是块空地，不进轨道
   row.at(1)!.failed = true
-  assert.equal(row.stages().length, 0)
+  assert.equal(row.bands().length, 2)
 })
 
 test('路线的起点和队伍到哪儿为止：离第一只、最后一只各一个默认画面的一半，都在整米上', () => {

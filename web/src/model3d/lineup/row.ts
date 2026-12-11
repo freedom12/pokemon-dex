@@ -15,14 +15,14 @@ import { disposeModel, type ModelEnvironment, type MountedModel, mountModel } fr
 import { type ModelBounds, scaleExtent } from './bounds'
 import { ModelSource, type LineupModelData, type ModelExtent } from './modelSource'
 import {
+  type Band,
   type Beside,
   centreBeside,
   DEFAULT_HEIGHT,
   frameEdge,
+  GIGANTAMAX_HEIGHT,
   type ModelFrame,
   modelFrame,
-  type Stage,
-  stageOf,
 } from './track'
 
 /** 队伍里的一只 */
@@ -54,9 +54,11 @@ export interface Slot {
   right: number
   /** 和挨着的那一只之间留的空地 */
   gap: number
-  /** 要退远才装得下的，前面、后面多留的空地（见 ModelFrame）；不用退远时为 0 */
-  before: number
-  after: number
+  /** 它站在画面正中时，画面要多高、镜头要让多少（见 roomBetween）：和隔壁的差决定中间留多少空地 */
+  height: number
+  push: number
+  /** 它那一批的标准画面高度：队伍两头、退远之前镜头停在这个高度上 */
+  base: number
 }
 
 /** 构建好并挂进场景的模型 */
@@ -109,13 +111,16 @@ const MAX_REQUESTS = 40
 const ASSUMED_WIDTH = 2.5
 
 /** 量都量不了的那一只（构建失败，又没有构建阶段的数）不占位置：贴在前面那一只的边上 */
-const NOWHERE: Slot = { centre: 0, left: 0, right: 0, gap: 0, before: 0, after: 0 }
+const NOWHERE: Slot = { centre: 0, left: 0, right: 0, gap: 0, height: DEFAULT_HEIGHT, push: 0, base: DEFAULT_HEIGHT }
 /** 精灵球的模型（模型库里的一个物件）：模型没构建出来的那一只由它占着位置，路线的起点、终点上也是它 */
 const BALL = 'ob0204_00'
 /** 同时最多画这么多只精灵球 */
 const MAX_BALLS = 24
 /** 超极巨化的模型在数据里只有真实大小的十分之一左右，统一放大这么多倍 */
 const GIGANTAMAX_SCALE = 10
+
+/** 这一只按哪一批的标准画面算：超极巨化的那一批，镜头在十倍的距离上 */
+const baseOf = (entry: LineupEntry): number => (entry.gigantamax ? GIGANTAMAX_HEIGHT : DEFAULT_HEIGHT)
 
 /** 按量出来的尺寸，中间放在 `centre` 上 */
 function slotOf(frame: ModelFrame, centre: number): Slot {
@@ -124,14 +129,15 @@ function slotOf(frame: ModelFrame, centre: number): Slot {
     left: centre - frame.half,
     right: centre + frame.half,
     gap: frame.gap,
-    before: frame.before,
-    after: frame.after,
+    base: frame.base,
+    height: frame.height,
+    push: frame.push,
   }
 }
 
-/** 排下一只时，`slot` 这一只朝着 `dir` 那一侧的边、它的空地、它这一旁为镜头多留的空地 */
+/** 排下一只时，`slot` 这一只朝着 `dir` 那一侧的边、它的空地、它这一侧的镜头需要 */
 function besideOf(slot: Slot, dir: 1 | -1): Beside {
-  return { edge: dir > 0 ? slot.right : slot.left, gap: slot.gap, room: dir > 0 ? slot.after : slot.before }
+  return { edge: dir > 0 ? slot.right : slot.left, gap: slot.gap, height: slot.height, push: slot.push }
 }
 
 export class Row {
@@ -197,16 +203,16 @@ export class Row {
     return i
   }
 
-  /** 路线的起点（队伍坐标）：第一只整个还在默认画面外时镜头所在的头一个整米；第一只还没排到时为 null */
+  /** 路线的起点（队伍坐标）：第一只整个还在画面外时镜头所在的头一个整米；第一只还没排到时为 null */
   get start(): number | null {
     const first = this.stops[0]?.slot
-    return first ? Math.floor(first.left - frameEdge(this.aspect) + 1e-6) : null
+    return first ? Math.floor(first.left - frameEdge(this.aspect, first.height) + 1e-6) : null
   }
 
-  /** 队伍到哪儿为止（取整之前）：最后一只没失败的整个出了默认画面时镜头所在的位置；还没排到时为 null */
+  /** 队伍到哪儿为止（取整之前）：最后一只没失败的整个出了画面时镜头所在的位置；还没排到时为 null */
   get tail(): number | null {
     const last = this.stops[this.last]?.slot
-    return last ? last.right + frameEdge(this.aspect) : null
+    return last ? last.right + frameEdge(this.aspect, last.height) : null
   }
 
   /** 队伍：按给出的先后从左到右排。排开要从哪一只起，由 reset 定 */
@@ -317,16 +323,19 @@ export class Row {
     return Math.max(solid >= 0 ? solid : i, 0)
   }
 
-  /** 要退远才装得下的那一些各自在场上的一段路；模型放掉了也算，镜头得在看见它之前就开始退远 */
-  stages(): Stage[] {
-    const stages: Stage[] = []
+  /**
+   * 排好的那一些各自站在哪儿、画面要多高才装得下：轨道按它铺（两只之间要留的空地排位时已经留出来了）。
+   * 构建失败的是块空地，不算
+   */
+  bands(): Band[] {
+    const bands: Band[] = []
     for (const stop of this.stops) {
-      const { slot, frame } = stop
-      if (slot && frame && !stop.failed && frame.height > DEFAULT_HEIGHT) {
-        stages.push(stageOf(slot.left, slot.right, frame, this.aspect))
+      const { slot } = stop
+      if (slot && !stop.failed) {
+        bands.push({ left: slot.left, right: slot.right, base: slot.base, height: slot.height, push: slot.push })
       }
     }
-    return stages
+    return bands
   }
 
   /** 还在排队的请求：离镜头正对着的那一只近的先构建 */
@@ -389,8 +398,11 @@ export class Row {
     const till = x + frameWidth / 2 + 0.5
     /** 站在哪儿：队伍坐标，和朝着镜头挪多少 */
     const spots: [number, number][] = []
-    if (this.start !== null && this.start > from && this.start < till) spots.push([this.start, 0])
-    if (this.end !== null && this.end > from && this.end < till) spots.push([this.end, 0])
+    // 路线两头的精灵球站在这一批的前后位置上
+    const lead = this.stops[0]?.slot?.push ?? 0
+    const trail = this.stops[this.last]?.slot?.push ?? 0
+    if (this.start !== null && this.start > from && this.start < till) spots.push([this.start, lead])
+    if (this.end !== null && this.end > from && this.end < till) spots.push([this.end, trail])
     for (let i = index; i < this.stops.length; i++) {
       const stop = this.stops[i]
       if (!stop.slot || stop.slot.left > till) break
@@ -430,7 +442,7 @@ export class Row {
   setAspect(aspect: number): void {
     this.aspect = aspect
     for (const stop of this.stops) {
-      if (stop.extent) stop.frame = modelFrame(stop.extent, aspect, this.floorDepth)
+      if (stop.extent) stop.frame = modelFrame(stop.extent, aspect, this.floorDepth, baseOf(stop.entry))
     }
     this.position()
     this.onChange()
@@ -444,7 +456,7 @@ export class Row {
     const { extent, scale } = scaleExtent(idle, roar, stop.entry.gigantamax ? GIGANTAMAX_SCALE : 1)
     stop.extent = extent
     stop.scale = scale
-    stop.frame = modelFrame(extent, this.aspect, this.floorDepth)
+    stop.frame = modelFrame(extent, this.aspect, this.floorDepth, baseOf(stop.entry))
   }
 
   private request(stop: Stop | undefined): void {
@@ -520,7 +532,7 @@ export class Row {
         } else if (stop.failed) {
           stop.slot = { ...NOWHERE, centre: beside.edge, left: beside.edge, right: beside.edge }
         } else if (stop.frame) {
-          stop.slot = slotOf(stop.frame, centreBeside(beside, stop.frame, dir))
+          stop.slot = slotOf(stop.frame, centreBeside(beside, stop.frame, dir, this.aspect))
           beside = besideOf(stop.slot, dir)
         } else {
           // 没构建好的那一只挡着：后面的位置要接着它排

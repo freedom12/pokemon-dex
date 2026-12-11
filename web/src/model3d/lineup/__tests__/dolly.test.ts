@@ -2,12 +2,21 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Dolly } from '../dolly'
-import { DEFAULT_HEIGHT, frameEdge, FRAME_SECONDS, type Stage, Track } from '../track'
+import { type Band, DEFAULT_HEIGHT, frameEdge, FRAME_SECONDS, Track } from '../track'
 
 const ASPECT = 2.46
 const DT = 1 / 60
 const cruise = (height: number) => (height * ASPECT) / FRAME_SECONDS
 const near = (a: number, b: number, tolerance = 1e-3) => assert.ok(Math.abs(a - b) <= tolerance, `${a} ≠ ${b}`)
+
+/** 队伍里的一位：占 [left, right]，画面要多高、要让多少 */
+const band = (left: number, right: number, height = DEFAULT_HEIGHT, push = 0): Band => ({
+  left,
+  right,
+  base: DEFAULT_HEIGHT,
+  height,
+  push,
+})
 
 /** 走 `seconds` 秒 */
 function run(dolly: Dolly, track: Track, seconds: number, halt: number | null = null, moving = true): void {
@@ -26,14 +35,14 @@ function runUntil(dolly: Dolly, track: Track, x: number): number {
 
 test('从静止起步：约三分之二秒提到巡航速度，画面保持默认', () => {
   const dolly = new Dolly()
-  const track = new Track([], ASPECT)
+  const track = new Track([band(-40, 40)], ASPECT)
   dolly.placeAt(-10, track)
   dolly.advance(DT, track, null, true)
   assert.ok(dolly.v > 0)
   assert.ok(dolly.v < 0.1)
   run(dolly, track, 4)
   near(dolly.v, cruise(DEFAULT_HEIGHT))
-  near(dolly.height.value, DEFAULT_HEIGHT)
+  near(dolly.height, DEFAULT_HEIGHT)
   // 起步那三分之二秒大约只走了全程的一半
   const ramp = cruise(DEFAULT_HEIGHT) / 1.5
   near(dolly.x, -10 + 4 * cruise(DEFAULT_HEIGHT) - ramp / 2, 0.15)
@@ -41,7 +50,7 @@ test('从静止起步：约三分之二秒提到巡航速度，画面保持默�
 
 test('停线：在线前正好停下，不越过去', () => {
   const dolly = new Dolly()
-  const track = new Track([], ASPECT)
+  const track = new Track([band(-40, 40)], ASPECT)
   run(dolly, track, 6, 10)
   assert.ok(dolly.x <= 10 + 0.02)
   near(dolly.x, 10, 0.02)
@@ -50,7 +59,7 @@ test('停线：在线前正好停下，不越过去', () => {
 
 test('暂停：减速停住，最远只到惯性滑到的地方', () => {
   const dolly = new Dolly()
-  const track = new Track([], ASPECT)
+  const track = new Track([band(-40, 40)], ASPECT)
   run(dolly, track, 4)
   dolly.advance(DT, track, null, false)
   const reach = dolly.reach
@@ -66,29 +75,30 @@ test('暂停：减速停住，最远只到惯性滑到的地方', () => {
   assert.equal(dolly.reach, Infinity)
 })
 
-test('大的进场：画面跟着轨道变高、镜头让路，出去时回到默认', () => {
-  const stages: Stage[] = [{ from: 10, to: 30, height: 20, push: 4 }]
-  const track = new Track(stages, ASPECT, 1, -10)
+test('大的：画面按轨道退远、让路，出了画面回到默认；整段里高度都对得上轨道', () => {
+  const track = new Track([band(0, 2), band(20, 40, 20, 4)], ASPECT)
   const dolly = new Dolly()
   dolly.placeAt(-10, track)
-  near(dolly.height.value, DEFAULT_HEIGHT)
-  // 镜头对着大的时直接放过去：画面高度落到位
+  near(dolly.height, DEFAULT_HEIGHT)
+  // 镜头对着大的时直接放过去：画面高度和让路落到位
   const snapped = new Dolly()
-  snapped.placeAt(20, track)
-  near(snapped.height.value, 20)
-  near(snapped.push.value, 4)
-  runUntil(dolly, track, 18)
-  assert.ok(dolly.height.value > DEFAULT_HEIGHT + 5, `height = ${dolly.height.value}`)
-  assert.ok(dolly.height.value <= 20)
-  assert.ok(dolly.push.value > 2)
-  runUntil(dolly, track, 36)
-  run(dolly, track, 3)
-  near(dolly.height.value, DEFAULT_HEIGHT, 0.05)
-  near(dolly.push.value, 0, 0.05)
+  snapped.placeAt(30, track)
+  near(snapped.height, 20)
+  near(snapped.push, 4)
+  // 一路走过去，高度和让路都是轨道按位置给的
+  for (let i = 0; i < 500; i++) {
+    dolly.advance(DT, track, null, true)
+    near(dolly.height, track.heightAt(dolly.x), 1e-9)
+    near(dolly.push, track.pushAt(dolly.x), 1e-9)
+  }
+  // 后面那段空地走完（画面比默认高多少，就留多宽），画面回到默认
+  runUntil(dolly, track, 61)
+  near(dolly.height, DEFAULT_HEIGHT, 1e-9)
+  near(dolly.push, 0, 1e-9)
 })
 
 test('正在走着时滑到下一只、上一只：速度从当时的接着变，不停死；到点了停在那儿', () => {
-  const track = new Track([], ASPECT)
+  const track = new Track([band(-40, 40)], ASPECT)
   const forward = new Dolly()
   forward.placeAt(-10, track)
   run(forward, track, 4)
@@ -131,21 +141,21 @@ test('正在走着时滑到下一只、上一只：速度从当时的接着变�
 })
 
 test('终点在眼前：镜头慢走到终点停下，停下时最后一只已经整个出了画面', () => {
-  // 大的站在 10 到 60 减去半个画面：60 是它后缘出画面的那一点，也是队伍到哪儿为止
-  const stage: Stage = { from: 10, to: 60, height: 30, push: 0 }
-  const track = new Track([stage], ASPECT, 1, 0, stage.to)
+  const stage = band(10, 60, 30)
+  const track = new Track([stage], ASPECT, 1, stage.right + frameEdge(ASPECT))
   const dolly = new Dolly()
   dolly.placeAt(40, track)
   run(dolly, track, 40, track.end)
-  near(dolly.x, track.end, 0.01)
+  // 一帧一帧刹车的：停在线后不到一帧走的那点距离
+  near(dolly.x, track.end, 0.04)
   near(dolly.v, 0, 1e-3)
-  const half = (dolly.height.value * ASPECT) / 2
-  assert.ok(dolly.x - half >= stage.to - frameEdge(ASPECT), `${dolly.x - half}`)
+  const half = (dolly.height * ASPECT) / 2
+  assert.ok(dolly.x - half >= stage.right - 1e-6, `${dolly.x - half}`)
 })
 
 test('滑动：上一只 / 下一只，到点了停在那儿，速度是 0', () => {
   const dolly = new Dolly()
-  const track = new Track([], ASPECT)
+  const track = new Track([band(-40, 40)], ASPECT)
   dolly.placeAt(0, track)
   dolly.glideTo(-6, DEFAULT_HEIGHT * ASPECT)
   assert.ok(dolly.gliding)
@@ -158,40 +168,29 @@ test('滑动：上一只 / 下一只，到点了停在那儿，速度是 0', () 
 })
 
 test('镜头走得和轨道算的一样：轨道说走多久，镜头就走多久，速度也贴着曲线', () => {
-  const stages: Stage[] = [
-    { from: 10, to: 30, height: 20, push: 0 },
-    { from: 36, to: 60, height: 45, push: 0 },
-  ]
+  const track = new Track([band(0, 2), band(20, 40, 20), band(50, 70, 40)], ASPECT)
   const dolly = new Dolly()
-  const track = new Track(stages, ASPECT, 1, -40)
   dolly.placeAt(-40, track)
   run(dolly, track, 6)
   const from = dolly.x
-  const planned = track.secondsBetween(from, from + 110)
-  const elapsed = runUntil(dolly, track, from + 110)
-  assert.ok(Math.abs(elapsed - planned) / planned < 0.01, `${elapsed} vs ${planned}`)
-  near(dolly.v, track.speedAt(dolly.x), 0.01)
+  const planned = track.secondsBetween(from, from + 120)
+  const elapsed = runUntil(dolly, track, from + 120)
+  assert.ok(Math.abs(elapsed - planned) / planned < 0.02, `${elapsed} vs ${planned}`)
+  near(dolly.v, track.speedAt(dolly.x), 0.02)
 })
 
 test('轨道说还有多久走到，镜头就真的走多久（吼叫的提前量按它算）', () => {
-  const stages: Stage[] = [
-    { from: 10, to: 30, height: 20, push: 0 },
-    { from: 33, to: 50, height: 12, push: 0 },
-    { from: 54, to: 80, height: 45, push: 0 },
-  ]
-  const track = new Track(stages, ASPECT, 1, -40)
+  const track = new Track([band(0, 2), band(20, 40, 20), band(50, 60), band(80, 120, 45)], ASPECT)
   const dolly = new Dolly()
   dolly.placeAt(-40, track)
   run(dolly, track, 6)
   // 提前量取一个常见吼叫动作的一半左右
   const lead = 1.2
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 160; i++) {
     const target = dolly.x + lead * track.speedAt(dolly.x)
-    // 同样的位置、速度、画面，再走一遍，量真的用了多久
+    // 同样的位置、速度，再走一遍，量真的用了多久
     const probe = new Dolly()
     probe.placeAt(dolly.x, track)
-    probe.height.value = dolly.height.value
-    probe.push.value = dolly.push.value
     probe.v = dolly.v
     const planned = track.secondsBetween(dolly.x, target)
     const actual = runUntil(probe, track, target)

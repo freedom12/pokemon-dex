@@ -1,9 +1,9 @@
 // ─── 大小对比的场景：宝可梦排成一排，镜头从左往右检阅过去 ──────────────────────
 //
 // 每只宝可梦按真实大小站在方格地面上，面朝镜头，沿着 x 轴从左到右排开，中间都落在整米上。镜头在它们面前向右
-// 检阅，走到哪一只的正中时它正好吼到一半，镜头不停。画面多高默认固定；过大的那一只前缘一进
-// 默认画面，镜头就开始为它退远，后缘一出默认画面就开始回，前后对称；推拉的时候横移放慢。开始（跳转）时镜头
-// 停在目标的左边，画面先空着，目标从右边进画。
+// 检阅，走到哪一只的正中时它正好吼到一半，镜头不停。画面多高默认固定；过大的那些前后各留出一段空地，镜头只在
+// 空地里缓入缓出地退远、回来，走完的那一刻它刚到画面中线 —— 它在画面正中的整段时间里画面是定住的，前后的宝可梦
+// 过中线时也一样。开始（跳转）时镜头停在目标的左边，画面先空着，目标从右边进画。
 //
 // 路线有头有尾，两头各站着一只精灵球（队伍里哪一只的模型还没构建出来，位置上也是它先站着）：起点是第一只
 // 整个还在画面外时的头一个整米，镜头从对着它开始；终点是最后一只整个出了画面之后的头一个整米，镜头走到那儿停。
@@ -24,7 +24,7 @@ import { FloorLabel } from './floorLabel'
 import { COVE_RADIUS, GridRoom, ROOM_COLOURS } from './gridRoom'
 import { ModelSource } from './modelSource'
 import { type LineupEntry, Row, type Stop } from './row'
-import { frameEdge, Track } from './track'
+import { DEFAULT_HEIGHT, frameEdge, Track } from './track'
 
 export type { LineupEntry }
 
@@ -155,8 +155,8 @@ export class LineupScene {
   }
 
   /**
-   * 队伍从第 `index` 只重新排开，别处的模型都放掉；镜头停在它左边的画面外，走着去接它。回到第一只就是回到
-   * 路线的起点：镜头对着起点上的精灵球，第一只整个还在画面外
+   * 队伍从第 `index` 只重新排开，别处的模型都放掉；镜头停在它左边的画面外（它的左缘还在画面右缘外），走着
+   * 去接它。回到第一只就是回到路线的起点
    */
   seek(index: number): void {
     if (!this.row.length) return
@@ -165,9 +165,10 @@ export class LineupScene {
     this.index = i
     this.hail = -1
     this.approaching = true
-    const start =
-      i === 0 ? (this.row.start ?? -frameEdge(this.camera.aspect) - ENTER) : -frameEdge(this.camera.aspect) - ENTER
-    this.retrack(start)
+    // 停在它左边的画面外：它的左缘还在画面右缘外 ENTER 米（按它那一批的画面算，过大的那一只才不会被切掉）
+    const target = this.row.at(i)?.slot
+    const start = (target?.left ?? 0) - frameEdge(this.camera.aspect, target?.height ?? DEFAULT_HEIGHT) - ENTER
+    this.retrack()
     this.dolly.placeAt(start, this.track)
     this.row.cover(this.index, start, this.frameWidth)
     this.row.prioritize(this.index)
@@ -260,7 +261,7 @@ export class LineupScene {
     }
     this.animate(dt)
     this.applyPose()
-    this.floorLabel.update(this.row, x, this.entered, this.dolly.height.value, this.camera, dt)
+    this.floorLabel.update(this.row, x, this.entered, this.dolly.height, this.camera, dt)
     this.renderer.render(this.scene, this.camera)
     this.notify()
     this.rafId = requestAnimationFrame(this.tick)
@@ -268,7 +269,7 @@ export class LineupScene {
 
   /** 画面能看到多宽，米 */
   private get frameWidth(): number {
-    return this.dolly.height.value * this.camera.aspect
+    return this.dolly.height * this.camera.aspect
   }
 
   /** 镜头到了路线的终点（停线是渐近的，差一微米以内就算到了） */
@@ -286,10 +287,10 @@ export class LineupScene {
     return this.row.limit(this.dolly.x, this.frameWidth, until, this.index)
   }
 
-  /** 按现在的队伍重算轨道，连同路线到哪儿为止。`near` 是镜头的大概位置：左边的都按默认画面算 */
-  private retrack(near = this.dolly.x): void {
+  /** 按现在的队伍重算轨道，连同路线到哪儿为止 */
+  private retrack(): void {
     this.dirty = false
-    this.track = new Track(this.row.stages(), this.camera.aspect, this.speed, near, this.row.tail)
+    this.track = new Track(this.row.bands(), this.camera.aspect, this.speed, this.row.tail)
     this.row.end = this.track.end
   }
 
@@ -387,8 +388,8 @@ export class LineupScene {
   // ─── 画面 ───────────────────────────────────────────────────────────────────
 
   private applyPose(): void {
-    const view = this.dolly.height.value
-    const push = this.dolly.push.value
+    const view = this.dolly.height
+    const push = this.dolly.push
     // 镜头平视，正对队伍
     this.camera.position.set(this.dolly.x - this.row.shift, view * (0.5 - BELOW_FLOOR), push + view * VIEW_DISTANCE)
     this.camera.quaternion.identity()
