@@ -200,7 +200,7 @@ async function probeVideo(
       '-show_format',
       '-of',
       'json',
-      shellSafe(relative(process.cwd(), file)),
+      quoted(relative(process.cwd(), file)),
     ])
     return JSON.parse(output) as { streams?: Record<string, string>[]; format?: Record<string, string> }
   } catch {
@@ -406,7 +406,10 @@ try {
   const workDir = join(workRoot, key)
   const segmentsDir = join(workDir, 'segments')
   const manifestPath = join(workDir, 'manifest.json')
-  const outDir = resolve(join(outRoot, `pokemon-size(${stamp()})`))
+  // 同一分钟跑两次时目录会撞名：后面加 -2、-3
+  const base = join(outRoot, `pokemon-size(${stamp()})`)
+  let outDir = resolve(base)
+  for (let n = 2; existsSync(outDir); n++) outDir = resolve(`${base}-${n}`)
   const videoPath = join(outDir, 'video.mp4')
   const metaPath = join(outDir, 'video.json')
   const csvPath = join(outDir, 'video.csv')
@@ -541,7 +544,7 @@ try {
     '+faststart',
     '-r',
     String(fps),
-    shellSafe(relative(process.cwd(), videoPath)),
+    quoted(relative(process.cwd(), videoPath)),
   ])
 
   // 时间轴清单：第几帧 / 什么时间 / 哪只到画面正中
@@ -595,8 +598,8 @@ try {
       crf: Number(crf),
       startIndex: index,
       startLabel: timeline[index]?.label ?? '',
-      renderSeconds: Math.round((encodeDoneAt - started) / 1000),
-      totalSeconds: Math.round((Date.now() - jobStarted) / 1000),
+      renderSeconds: Number(((encodeDoneAt - started) / 1000).toFixed(1)),
+      totalSeconds: Number(((Date.now() - jobStarted) / 1000).toFixed(1)),
     },
     source: { page: url, models: 'PocketMonsterViewer', entries: count },
     timeline: { file: 'video.csv', entries: rows.length },
