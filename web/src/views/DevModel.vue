@@ -87,6 +87,7 @@
               v-model:shiny="shiny"
               @loaded="onLoaded"
               @error="onLoadError"
+              @skeleton-change="skeletonVisible = $event"
             />
           </div>
           <ul v-if="problems.length" class="dev-problems">
@@ -120,221 +121,56 @@
           >
             贴图<span class="dev-count">{{ textures.length }}</span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            class="dev-tab"
+            :class="{ active: sideTab === 'bones' }"
+            :aria-selected="sideTab === 'bones'"
+            @click="sideTab = 'bones'"
+          >
+            骨骼<span class="dev-count">{{ boneCount }}</span>
+          </button>
         </div>
 
-        <div v-if="sideTab === 'materials'" class="dev-side-body dev-mats">
-          <template v-if="materialDetail">
-            <div class="dev-mat-head">
-              <button type="button" class="dev-back" @click="selectedMaterial = null">← 部位与材质</button>
-              <div class="dev-mat-name" :title="materialDetail.name">{{ materialDetail.name }}</div>
-              <div class="dev-mat-sub">
-                <code v-if="materialDetail.shaderName">{{ materialDetail.shaderName }}</code>
-                <span v-else class="dev-muted">没有 shader 名</span>
-                <span class="dev-chip">queue {{ materialDetail.queue }}</span>
-                <span class="dev-chip">{{ materialDetail.passes.length }} pass</span>
-              </div>
-            </div>
-
-            <template v-if="materialDetail.keywords.length">
-              <div class="dev-sec-h">关键字</div>
-              <div class="dev-chips">
-                <span v-for="k in materialDetail.keywords" :key="k" class="dev-chip dev-kw">{{ k }}</span>
-              </div>
-            </template>
-
-            <div class="dev-sec-h">用于</div>
-            <div class="dev-uses">
-              <button
-                v-for="u in materialDetail.usedBy"
-                :key="u.part + '-' + u.slot"
-                type="button"
-                class="dev-use"
-                @click="openPart(u.part)"
-              >
-                {{ u.partName }} <span class="dev-muted">slot {{ u.slot }}</span>
-              </button>
-              <span v-if="!materialDetail.usedBy.length" class="dev-muted">没有部位用到（只在解码里出现）</span>
-            </div>
-
-            <template v-if="colorEntries.length">
-              <div class="dev-sec-h">颜色</div>
-              <div class="dev-colors">
-                <div v-for="c in colorEntries" :key="c.key" class="dev-color" :title="c.key + ' = ' + c.css">
-                  <span class="dev-swatch" :style="{ backgroundColor: c.css }"></span>
-                  <span class="dev-color-key" :title="c.key + ' = ' + c.text">{{ c.key }}</span>
-                </div>
-              </div>
-            </template>
-
-            <template v-if="materialDetail.textures.length">
-              <div class="dev-sec-h">贴图槽</div>
-              <div class="dev-texslots">
-                <button
-                  v-for="t in materialDetail.textures"
-                  :key="t.slot"
-                  type="button"
-                  class="dev-texslot"
-                  :class="{ empty: !textureByFile(t.file) }"
-                  :disabled="!textureByFile(t.file)"
-                  :title="t.file ? '点击在贴图页打开' : '这个槽没有贴图'"
-                  @click="pickTexture(t.file)"
-                >
-                  <span class="dev-texslot-thumb">
-                    <ModelTextureThumb v-if="textureByFile(t.file)" :texture="textureByFile(t.file)!" />
-                  </span>
-                  <span class="dev-texslot-text">
-                    <span class="dev-texslot-slot">{{ t.slot }}</span>
-                    <span class="dev-texslot-file">{{ t.file || '（无）' }}</span>
-                  </span>
-                  <span v-if="textureByFile(t.file)" class="dev-texslot-size">{{ sizeText(textureByFile(t.file)!) }}</span>
-                </button>
-              </div>
-            </template>
-
-            <template v-if="materialDetail.passes.length">
-              <div class="dev-sec-h">渲染状态</div>
-              <div class="dev-passes">
-                <div v-for="(p, i) in materialDetail.passes" :key="i" class="dev-pass">
-                  <div class="dev-pass-head">
-                    <span class="dev-chip">pass {{ i }}</span>
-                    <code :title="p.shader">{{ p.shader }}</code>
-                  </div>
-                  <div class="dev-pass-state">
-                    LightMode <b>{{ p.lightMode }}</b> · Cull <b>{{ cullName(p.cull) }}</b> · Z
-                    <b>{{ zName(p.zTest, p.zWrite) }}</b> · 混合 <b>{{ blendName(p.src, p.dst) }}</b> · queue
-                    <b>{{ p.queue }}</b>
-                  </div>
-                </div>
-              </div>
-            </template>
-
-            <template v-if="floatEntries.length">
-              <details class="dev-floats">
-                <summary>
-                  浮点属性 <span class="dev-count">{{ floatEntries.length }}</span>
-                  <span class="dev-legend">
-                    <span class="dev-float-dot is-shader"></span>着色器
-                    <span class="dev-float-dot is-state"></span>状态
-                    <span class="dev-float-dot is-unused"></span>未用
-                  </span>
-                </summary>
-                <div class="dev-float-list">
-                  <div v-for="f in floatEntries" :key="f.key" class="dev-float" :title="floatUsageTitle(f.usage)">
-                    <span class="dev-float-dot" :class="'is-' + f.usage"></span>
-                    <span class="dev-float-key" :title="f.key">{{ f.key }}</span>
-                    <span class="dev-float-val">{{ f.value }}</span>
-                  </div>
-                </div>
-              </details>
-            </template>
-          </template>
-
-          <template v-else>
-            <div class="dev-mat-summary">
-              <span>{{ parts.length }} 部位</span>
-              <span>{{ materials.length }} 材质</span>
-              <span v-if="shaderCount">{{ shaderCount }} 着色器</span>
-            </div>
-            <div v-if="!loadedInfo || !parts.length" class="dev-message">
-              {{ preview ? '正在读取材质…' : '选择一只宝可梦' }}
-            </div>
-            <template v-else>
-              <div
-                v-for="part in parts"
-                :key="part.index"
-                class="dev-part"
-                :class="{ isolated: isolation && isolation.part === part.index && isolation.slot === null }"
-              >
-                <div class="dev-part-head">
-                  <button type="button" class="dev-part-toggle" @click="togglePart(part.index)">
-                    <span class="dev-caret">{{ openParts.has(part.index) ? '▾' : '▸' }}</span>
-                    <span class="dev-part-name" :title="part.name">{{ part.name }}</span>
-                    <span class="dev-part-meta">
-                      <span>{{ part.tris.toLocaleString() }} tris</span>
-                      <span v-if="part.group >= 0" class="dev-chip">组 {{ part.group }}</span>
-                      <span v-if="part.drivers.length" class="dev-chip">{{ part.drivers.length }} 驱动</span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    class="dev-isolate"
-                    :class="{ active: isolation && isolation.part === part.index && isolation.slot === null }"
-                    :aria-pressed="!!isolation && isolation.part === part.index && isolation.slot === null"
-                    :title="isolation && isolation.part === part.index && isolation.slot === null ? '显示全部' : '3D 里只看这个部位'"
-                    @click="toggleIsolate(part.index)"
-                  >
-                    ◎
-                  </button>
-                </div>
-                <div v-if="openParts.has(part.index)" class="dev-part-body">
-                  <div class="dev-part-node">
-                    <template v-if="part.nodeName">节点 <code>{{ part.nodeName }}</code> · </template>
-                    {{ part.vertices.toLocaleString() }} 顶点<span v-if="!part.enabled"> · 默认不显示</span>
-                  </div>
-                  <div
-                    v-for="s in part.slots"
-                    :key="s.slot"
-                    class="dev-slot-row"
-                    :class="{ isolated: isolation && isolation.part === part.index && isolation.slot === s.slot }"
-                  >
-                    <button type="button" class="dev-slot-select" @click="selectMaterial(s.material)">
-                      <span class="dev-dot" :style="{ backgroundColor: slotColor(s.material) }"></span>
-                      <span class="dev-chip">slot {{ s.slot }}</span>
-                      <span class="dev-slot-mat" :title="materialName(s.material)">{{ materialName(s.material) }}</span>
-                      <span class="dev-muted">{{ s.tris.toLocaleString() }} tris</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="dev-isolate dev-isolate-sm"
-                      :class="{ active: isolation && isolation.part === part.index && isolation.slot === s.slot }"
-                      :aria-pressed="!!isolation && isolation.part === part.index && isolation.slot === s.slot"
-                      :title="isolation && isolation.part === part.index && isolation.slot === s.slot ? '显示全部' : '3D 里只看这个 submesh（slot ' + s.slot + '）'"
-                      @click="toggleIsolateSlot(part.index, s.slot)"
-                    >
-                      ◎
-                    </button>
-                  </div>
-                  <div v-if="part.drivers.length" class="dev-drivers">
-                    <span
-                      v-for="d in part.drivers"
-                      :key="d.slot + '-' + d.property"
-                      class="dev-chip dev-driver"
-                      :title="'slot ' + d.slot + ' · propertyType ' + d.propertyType"
-                      >{{ d.property }}</span
-                    >
-                  </div>
-                </div>
-              </div>
-            </template>
-          </template>
-        </div>
-
-        <div v-else class="dev-side-body dev-tex">
-          <div class="dev-tex-scroll">
-            <div v-if="textures.length" class="dev-texture-grid">
-              <button
-                v-for="(t, i) in textures"
-                :key="i + ':' + t.name"
-                type="button"
-                class="dev-texture"
-                :class="{ active: i === textureIndex }"
-                @click="textureIndex = i"
-              >
-                <span class="dev-texture-img">
-                  <ModelTextureThumb :texture="t" />
-                </span>
-                <span class="dev-texture-name" :title="t.name">{{ t.name }}</span>
-                <span v-if="t.usedBy.length" class="dev-texture-use" :title="t.usedBy.join('\n')">{{ t.usedBy.length }} 处引用</span>
-              </button>
-            </div>
-            <div v-else class="dev-message">
-              {{ texturesPending ? '加载中...' : loadFailure || (preview ? '这个模型没有贴图' : '选择一只宝可梦') }}
-            </div>
-          </div>
-          <div class="dev-uv">
-            <TextureInspector :texture="shown?.texture ?? null" :edges="shown?.edges ?? null" />
-          </div>
-        </div>
+        <MaterialInspector
+          v-if="sideTab === 'materials'"
+          :parts="parts"
+          :materials="materials"
+          :textures="textures"
+          :selected-material="selectedMaterial"
+          :open-parts="openParts"
+          :isolation="isolation"
+          :has-info="!!loadedInfo"
+          :has-preview="!!preview"
+          @select-material="onSelectMaterial"
+          @open-part="openPart"
+          @toggle-part="togglePart"
+          @toggle-isolation="toggleIsolation"
+          @pick-texture="pickTexture"
+        />
+        <TexturePanel
+          v-else-if="sideTab === 'textures'"
+          :textures="textures"
+          :texture-index="textureIndex"
+          :pending="texturesPending"
+          :load-failure="loadFailure"
+          :has-preview="!!preview"
+          :texture="shown?.texture ?? null"
+          :edges="shown?.edges ?? null"
+          @select-texture="onSelectTexture"
+        />
+        <BonePanel
+          v-else
+          :nodes="loadedInfo?.nodes ?? []"
+          :skins="loadedInfo?.skins ?? []"
+          :selected-node="selectedNode"
+          :skeleton-visible="skeletonVisible"
+          :has-info="!!loadedInfo"
+          :has-preview="!!preview"
+          @select-node="selectNode"
+          @toggle-skeleton="toggleSkeleton"
+        />
       </aside>
     </div>
   </div>
@@ -342,16 +178,19 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import ModelTextureThumb from '../components/ModelTextureThumb.vue'
-import TextureInspector from '../components/TextureInspector.vue'
+import BonePanel from '../components/BonePanel.vue'
+import MaterialInspector from '../components/MaterialInspector.vue'
+import TexturePanel from '../components/TexturePanel.vue'
 import { getPokemon } from '../data'
-import type { LoadedModelInfo, ModelFloatUsage, ModelMaterialSummary, ModelTextureInfo } from '../model3d'
+import type { LoadedModelInfo, ModelMaterialSummary, ModelTextureInfo } from '../model3d'
 import type { Pokemon, PokemonModelView } from '../types'
 
 /**
  * 开发用页面：逐个检查 3D 模型的显示。左侧是图鉴里有模型的全部条目（含没有主数据行的超极巨化），
- * 中间是与详情页相同的模型视图，右侧是检查器：按部位列出每个部位用到的材质（材质详情里有贴图、颜色、
- * 渲染状态和 ShaderProperty 驱动），另一页是贴图列表和选中贴图的 UV 窗口。
+ * 中间是与详情页相同的模型视图，右侧是检查器：材质页（按部位列出材质，详情里有贴图、颜色、渲染状态
+ * 和 ShaderProperty 驱动）交给 MaterialInspector，贴图页（贴图列表 + 选中贴图的 UV 窗口）交给
+ * TexturePanel，骨骼页（节点树与蒙皮骨骼）交给 BonePanel。选中哪个材质、展开哪些部位、3D 里隔离哪一块、
+ * UV 跟着哪一帧刷新都留在本页，子组件只读 props、用 emits 请求改动。
  */
 
 const PokemonModelViewer = defineAsyncComponent(() => import('../components/PokemonModelViewer.vue'))
@@ -432,8 +271,7 @@ const selectedEdges = computed(() => {
   const t = selectedTexture.value
   const info = loadedInfo.value
   if (!t || !info) return null
-  const i = info.textures.indexOf(t)
-  return i < 0 ? null : info.meshUvEdges(i)
+  return info.meshUvEdges(t.file)
 })
 
 watch([selectedTexture, selectedEdges], ([texture, edges]) => {
@@ -442,16 +280,22 @@ watch([selectedTexture, selectedEdges], ([texture, edges]) => {
 
 // ─── 检查器：材质 / 部位 ─────────────────────────────────────────────────────
 
-type SideTab = 'materials' | 'textures'
+type SideTab = 'materials' | 'textures' | 'bones'
 const sideTab = ref<SideTab>('materials')
 /** 正在看哪个材质（LoadedModelInfo.materials 里的位置）；null 时是部位列表 */
 const selectedMaterial = ref<number | null>(null)
 /** 展开的部位 */
 const openParts = ref<Set<number>>(new Set())
-/** 3D 里只看哪个部位/哪个 submesh（slot 为 null 是整块部位）；null 是全部 */
+/** 3D 里只看哪个部位（slot 为 null 是整块）；null 是全部 */
 const isolation = ref<{ part: number; slot: number | null } | null>(null)
+/** 骨骼页选中的节点（同时决定 3D 里高亮哪根骨骼） */
+const selectedNode = ref<number | null>(null)
+/** 3D 视口里是否显示骨骼：查看器的设置是唯一来源，改动经 skeleton-change 回来 */
+const skeletonVisible = ref(false)
 
 const materials = computed<ModelMaterialSummary[]>(() => loadedInfo.value?.materials ?? [])
+/** 页签上的骨骼数：所有蒙皮网格的骨骼加起来 */
+const boneCount = computed(() => (loadedInfo.value?.skins ?? []).reduce((sum, s) => sum + s.bones, 0))
 const parts = computed(() => loadedInfo.value?.parts ?? [])
 const isolationLabel = computed(() => {
   const iso = isolation.value
@@ -460,60 +304,6 @@ const isolationLabel = computed(() => {
   const name = part?.name ?? '#' + iso.part
   return iso.slot === null ? name : name + ' · slot ' + iso.slot
 })
-const materialDetail = computed<ModelMaterialSummary | null>(() =>
-  selectedMaterial.value === null ? null : (materials.value[selectedMaterial.value] ?? null),
-)
-
-const colorEntries = computed(() => {
-  const m = materialDetail.value
-  if (!m) return []
-  return Object.entries(m.colors).map(([key, c]) => ({
-    key,
-    css: rgbaCss(c),
-    text: Math.round(c[0] * 255) + ' ' + Math.round(c[1] * 255) + ' ' + Math.round(c[2] * 255) + ' / ' + c[3].toFixed(2),
-  }))
-})
-
-const floatEntries = computed(() => {
-  const m = materialDetail.value
-  if (!m) return []
-  return Object.entries(m.floats)
-    .map(([key, value]) => ({ key, value: formatFloat(value), usage: m.floatUsage[key] ?? 'unused' }))
-    .sort((a, b) => a.key.localeCompare(b.key))
-})
-
-/** 这个模型一共用到几个着色器变体（passes 去重），比"网格数"更能说明材质的构成 */
-const shaderCount = computed(() => {
-  const keys = new Set<string>()
-  for (const m of materials.value) for (const p of m.passes) keys.add(p.shader)
-  return keys.size
-})
-
-function materialName(i: number): string {
-  return materials.value[i]?.name ?? '#' + i
-}
-
-/** 材质里的一张贴图按文件找载入后的那张（含尺寸与引用信息），没有就是 null */
-function textureByFile(file: string | null): ModelTextureInfo | null {
-  if (!file) return null
-  return textures.value.find((t) => t.file === file) ?? null
-}
-
-function slotColor(i: number): string {
-  const m = materials.value[i]
-  if (!m) return 'transparent'
-  const c = m.colors['_Color'] ?? Object.values(m.colors)[0]
-  return c ? rgbaCss(c) : 'transparent'
-}
-
-function sizeText(t: ModelTextureInfo): string {
-  return t.width + '×' + t.height
-}
-
-function selectMaterial(i: number): void {
-  selectedMaterial.value = i
-}
-
 function openPart(i: number): void {
   selectedMaterial.value = null
   const next = new Set(openParts.value)
@@ -532,29 +322,22 @@ function togglePart(i: number): void {
 function applyIsolation(): void {
   const iso = isolation.value
   if (!iso) {
-    viewerRef.value?.setIsolatedSlots(null)
+    viewerRef.value?.api.setIsolatedSlots(null)
     return
   }
   const part = parts.value.find((x) => x.index === iso.part)
-  const keys = part
+  const slots = part
     ? iso.slot === null
-      ? part.slots.map((s) => iso.part + ':' + s.slot)
-      : [iso.part + ':' + iso.slot]
+      ? part.slots.map((s) => ({ part: iso.part, slot: s.slot }))
+      : [{ part: iso.part, slot: iso.slot }]
     : []
-  viewerRef.value?.setIsolatedSlots(keys.length ? keys : null)
+  viewerRef.value?.api.setIsolatedSlots(slots.length ? slots : null)
 }
 
-/** 3D 里只看这个部位（整块）；再点一次（或提示条上的 ×）恢复全部 */
-function toggleIsolate(partIndex: number): void {
+/** 只看整块部位（slot 为 null）或单个 submesh；再点一次恢复全部 */
+function toggleIsolation(part: number, slot: number | null): void {
   const iso = isolation.value
-  isolation.value = iso && iso.part === partIndex && iso.slot === null ? null : { part: partIndex, slot: null }
-  applyIsolation()
-}
-
-/** 3D 里只看这个 submesh（一个 slot / 材质）；再点一次恢复全部 */
-function toggleIsolateSlot(partIndex: number, slot: number): void {
-  const iso = isolation.value
-  isolation.value = iso && iso.part === partIndex && iso.slot === slot ? null : { part: partIndex, slot }
+  isolation.value = iso && iso.part === part && iso.slot === slot ? null : { part, slot }
   applyIsolation()
 }
 
@@ -572,58 +355,25 @@ function pickTexture(file: string | null): void {
   sideTab.value = 'textures'
 }
 
-function rgbaCss(c: [number, number, number, number]): string {
-  const to255 = (x: number) => Math.round(Math.min(Math.max(x, 0), 1) * 255)
-  return 'rgba(' + to255(c[0]) + ', ' + to255(c[1]) + ', ' + to255(c[2]) + ', ' + Math.min(Math.max(c[3], 0), 1) + ')'
+/** 骨骼页选了一个节点：记下来，并让视口高亮那根骨骼 */
+function selectNode(index: number): void {
+  selectedNode.value = index
+  viewerRef.value?.api.setBoneHighlight(index)
 }
 
-function formatFloat(v: number): string {
-  if (!Number.isFinite(v)) return String(v)
-  return String(Number(v.toPrecision(4)))
+/** 切换视口里的骨骼显隐（查看器设置里的那个开关） */
+function toggleSkeleton(): void {
+  viewerRef.value?.api.setSkeletonVisible(!skeletonVisible.value)
 }
 
-function floatUsageTitle(usage: ModelFloatUsage): string {
-  if (usage === 'shader') return '着色器在用（变体 GLSL 里采样）'
-  if (usage === 'state') return '只用于渲染状态（剔除 / 深度 / 混合 / 模板）'
-  return '这个材质里没用到（其它着色器或其它变体遗留的属性）'
+/** 材质页请求选中某个材质；null 是点返回回到部位列表 */
+function onSelectMaterial(index: number | null): void {
+  selectedMaterial.value = index
 }
 
-/** Unity 的 CullMode / CompareFunction / BlendMode，只为了看起来像人话 */
-const CULL_NAMES: Record<number, string> = { 0: 'Off', 1: 'Front', 2: 'Back' }
-const ZTEST_NAMES: Record<number, string> = {
-  1: 'Never',
-  2: 'Less',
-  3: 'Equal',
-  4: 'LEqual',
-  5: 'Greater',
-  6: 'NotEqual',
-  7: 'GEqual',
-  8: 'Always',
-}
-const BLEND_NAMES: Record<number, string> = {
-  0: 'Zero',
-  1: 'One',
-  2: 'DstColor',
-  3: 'SrcColor',
-  4: '1-DstColor',
-  5: 'SrcAlpha',
-  6: '1-SrcColor',
-  7: 'DstAlpha',
-  8: '1-DstAlpha',
-  10: '1-SrcAlpha',
-}
-
-function cullName(v: number): string {
-  return CULL_NAMES[v] ?? String(v)
-}
-
-function zName(zTest: number, zWrite: number): string {
-  return (ZTEST_NAMES[zTest] ?? String(zTest)) + (zWrite ? ' · 写' : ' · 不写')
-}
-
-function blendName(src: number, dst: number): string {
-  if (src === 1 && dst === 0) return '不透明'
-  return (BLEND_NAMES[src] ?? String(src)) + ' → ' + (BLEND_NAMES[dst] ?? String(dst))
+/** 贴图页请求选中某一张 */
+function onSelectTexture(index: number): void {
+  textureIndex.value = index
 }
 
 // ─── UV 线跟着当前帧 ─────────────────────────────────────────────────────────
@@ -640,8 +390,7 @@ function onFrame() {
   const current = shown.value
   if (!info || !current) return
   if (++frameTick % 3) return
-  const i = info.textures.indexOf(current.texture)
-  const edges = i < 0 ? null : info.meshUvEdges(i)
+  const edges = info.meshUvEdges(current.texture.file)
   if (edges !== current.edges) shown.value = { texture: current.texture, edges }
 }
 
@@ -676,15 +425,18 @@ function onLoaded(info: LoadedModelInfo) {
   textures.value = [...info.textures].sort(byName)
   texturesPending.value = false
   loadFailure.value = ''
-  // 每换一个模型都从第一张贴图看起
+  // 换模型从第一张贴图看起
   textureIndex.value = info.textures.length ? 0 : -1
-  // 部位默认全展开，扫一眼就知道每个部分用了什么材质
+  // 部位默认全展开
   selectedMaterial.value = null
   openParts.value = new Set(info.parts.map((p) => p.index))
   isolation.value = null
+  // 骨骼页的选中对新模型没有意义，视口里的高亮也一并撤掉
+  selectedNode.value = null
+  viewerRef.value?.api.setBoneHighlight(null)
   // 视图这时已经挂好，可以跟着它的帧刷新 UV 线
   stopFrames()
-  stopFrames = viewerRef.value?.onFrame(onFrame) ?? (() => {})
+  stopFrames = viewerRef.value?.api.onFrame(onFrame) ?? (() => {})
 }
 
 /** 模型加载失败：页面这边也得收起"加载中"，并说明是哪一只没出来 */
@@ -1034,7 +786,9 @@ onBeforeUnmount(() => {
   font-weight: 700;
 }
 
-.dev-count {
+/* 材质 / 贴图检查器（子组件）里也复用下面两个原子。scoped 样式只到子组件根节点，所以它们写成
+   :global：在 DevModel.vue 里留一份定义，子组件里不再重复抄一遍（类名都带 dev- 前缀，不会外溢） */
+:global(.dev-count) {
   padding: 0 6px;
   border-radius: 999px;
   background: var(--bg3);
@@ -1044,6 +798,7 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 
+/* 两个检查器的滚动容器：材质页、贴图页的根节点都是它（子组件根节点带父级 scope 属性） */
 .dev-side-body {
   flex: 1;
   min-height: 0;
@@ -1051,45 +806,15 @@ onBeforeUnmount(() => {
   padding: 10px 12px 14px;
 }
 
-.dev-mats {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  overscroll-behavior: contain;
-}
-
-/* 滚动容器里的每一项都按内容高度排（.dev-part 带 overflow:hidden，默认会被 flex 压扁） */
-.dev-mats > * {
-  flex: 0 0 auto;
-}
-
-.dev-mat-summary {
-  display: flex;
-  gap: 12px;
-  color: var(--text2);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.dev-sec-h {
+/* 材质 / 贴图 / 骨骼三个检查器共用的小原子：分段标题、小圆角标签、次要文字 */
+:global(.dev-sec-h) {
   margin: 10px 0 4px;
   color: var(--text2);
   font-size: 12px;
   font-weight: 700;
 }
 
-.dev-muted {
-  color: var(--text2);
-  font-size: 12px;
-}
-
-.dev-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.dev-chip {
+:global(.dev-chip) {
   display: inline-flex;
   align-items: center;
   padding: 0 6px;
@@ -1102,570 +827,12 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.dev-kw {
-  border-radius: 6px;
-  font-family: ui-monospace, Consolas, monospace;
-}
-
-/* 部位 */
-.dev-part {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg2);
-  overflow: hidden;
-}
-
-.dev-part + .dev-part {
-  margin-top: 6px;
-}
-
-.dev-part-head {
-  display: flex;
-  align-items: center;
-}
-
-.dev-part-toggle {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 7px 4px 7px 9px;
-  border: 0;
-  background: none;
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.dev-part-toggle:hover {
-  background: rgba(var(--accent-rgb), 0.08);
-}
-
-.dev-part.isolated {
-  border-color: var(--accent);
-}
-
-/* “3D 里只看这个部位” */
-.dev-isolate {
-  flex: 0 0 auto;
-  width: 26px;
-  height: 26px;
-  margin-right: 6px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: none;
-  color: var(--text2);
-  font-size: 13px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.dev-isolate:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.dev-isolate.active {
-  border-color: var(--accent);
-  background: rgba(var(--accent-rgb), 0.22);
-  color: var(--accent);
-}
-
-.dev-caret {
-  width: 12px;
-  color: var(--text2);
-  font-size: 11px;
-}
-
-.dev-part-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 12px;
-}
-
-.dev-part-meta {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  color: var(--text2);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.dev-part-body {
-  padding: 0 9px 8px 29px;
-}
-
-.dev-part-node {
-  margin: 2px 0 6px;
-  color: var(--text2);
-  font-size: 11px;
-}
-
-.dev-part-node code {
-  font-family: ui-monospace, Consolas, monospace;
-}
-
-.dev-slot-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 4px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: var(--bg);
-}
-
-.dev-slot-row + .dev-slot-row {
-  margin-top: 4px;
-}
-
-.dev-slot-row:hover {
-  border-color: var(--accent);
-}
-
-.dev-slot-row.isolated {
-  border-color: var(--accent);
-  background: rgba(var(--accent-rgb), 0.12);
-}
-
-.dev-slot-select {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 3px 4px;
-  border: 0;
-  background: none;
-  color: var(--text);
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.dev-isolate-sm {
-  width: 22px;
-  height: 22px;
-  margin-right: 0;
-  font-size: 12px;
-}
-
-.dev-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-  border: 1px solid oklch(1 0 0 / 0.18);
-  flex: 0 0 auto;
-}
-
-.dev-slot-mat {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 11.5px;
-}
-
-.dev-drivers {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 6px;
-}
-
-.dev-driver {
-  font-family: ui-monospace, Consolas, monospace;
-}
-
-/* 材质详情 */
-.dev-mat-head {
-  padding-bottom: 2px;
-}
-
-.dev-back {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--accent);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.dev-back:hover {
-  text-decoration: underline;
-}
-
-.dev-mat-name {
-  margin-top: 4px;
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 13px;
-  font-weight: 700;
-  overflow-wrap: anywhere;
-}
-
-.dev-mat-sub {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 4px;
+:global(.dev-muted) {
   color: var(--text2);
   font-size: 12px;
 }
 
-.dev-mat-sub code {
-  color: var(--text);
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 11.5px;
-  overflow-wrap: anywhere;
-}
-
-.dev-uses {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.dev-use {
-  padding: 2px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg2);
-  color: var(--text);
-  font: inherit;
-  font-size: 11.5px;
-  cursor: pointer;
-}
-
-.dev-use:hover {
-  border-color: var(--accent);
-}
-
-.dev-colors {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
-  gap: 4px;
-}
-
-.dev-color {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-  padding: 3px 6px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg2);
-  font-size: 11.5px;
-}
-
-.dev-swatch {
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
-  border: 1px solid oklch(1 0 0 / 0.14);
-}
-
-.dev-color-key {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: ui-monospace, Consolas, monospace;
-}
-
-
-
-.dev-texslots {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 4px;
-}
-
-.dev-texslot {
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 4px 6px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg2);
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.dev-texslot:hover:not(.empty) {
-  border-color: var(--accent);
-}
-
-.dev-texslot.empty {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.dev-texslot-thumb {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: repeating-conic-gradient(#2a3650 0% 25%, #1e293f 0% 50%) 0 0 / 12px 12px;
-  overflow: hidden;
-}
-
-.dev-texslot-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.dev-texslot-slot {
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 11.5px;
-  color: var(--text);
-}
-
-.dev-texslot-file {
-  color: var(--text2);
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dev-texslot-size {
-  color: var(--text2);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-.dev-passes {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.dev-pass {
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg2);
-}
-
-.dev-pass-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.dev-pass-head code {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text);
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 11.5px;
-}
-
-.dev-pass-state {
-  margin-top: 3px;
-  color: var(--text2);
-  font-size: 11.5px;
-  line-height: 1.5;
-}
-
-.dev-pass-state b {
-  color: var(--text);
-  font-weight: 600;
-}
-
-.dev-floats {
-  margin-top: 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg2);
-}
-
-.dev-floats > summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 9px;
-  color: var(--text2);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.dev-float-list {
-  padding: 0 9px 8px;
-}
-
-.dev-float {
-  display: grid;
-  grid-template-columns: 8px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  padding: 2px 0;
-  border-top: 1px solid var(--border);
-  font-size: 11.5px;
-}
-
-.dev-float-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex: 0 0 auto;
-}
-
-.dev-float-dot.is-shader {
-  background: #4ade80;
-}
-
-.dev-float-dot.is-state {
-  background: var(--accent);
-}
-
-.dev-float-dot.is-unused {
-  background: #5b6675;
-}
-
-.dev-legend {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-  color: var(--text2);
-  font-size: 10.5px;
-  font-weight: 400;
-}
-
-.dev-legend .dev-float-dot {
-  margin-left: 6px;
-}
-
-.dev-float-key {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: ui-monospace, Consolas, monospace;
-  color: var(--text2);
-}
-
-.dev-float-val {
-  font-variant-numeric: tabular-nums;
-  color: var(--text);
-}
-
-/* 贴图页 */
-.dev-tex {
-  display: flex;
-  flex-direction: column;
-  padding: 0;
-  overflow: hidden;
-}
-
-.dev-tex-scroll {
-  flex: 0 1 auto;
-  min-height: 0;
-  max-height: 38%;
-  overflow: auto;
-  padding: 10px 12px;
-}
-
-.dev-uv {
-  flex: 1 1 auto;
-  min-height: 220px;
-  border-top: 1px solid var(--border);
-}
-
-/* 预览窗口铺满剩下的高度（组件自己按容器尺寸画） */
-.dev-uv :deep(.tex-inspector) {
-  height: 100%;
-  border: 0;
-  border-radius: 0;
-}
-
-.dev-texture-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(108px, 1fr));
-  gap: 8px;
-}
-
-.dev-texture {
-  display: block;
-  min-width: 0;
-  padding: 4px;
-  border: 2px solid transparent;
-  border-radius: 8px;
-  background: none;
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    border-color 0.15s var(--ease-out),
-    background-color 0.15s var(--ease-out);
-}
-
-.dev-texture:hover {
-  background: rgba(var(--accent-rgb), 0.08);
-}
-
-.dev-texture.active {
-  border-color: var(--accent);
-}
-
-/* 棋盘格衬出贴图的透明部分；高度随视口收缩，矮屏上一行卡片也放得下 */
-.dev-texture-img {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: clamp(56px, 8vh, 88px);
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: repeating-conic-gradient(#2a3650 0% 25%, #1e293f 0% 50%) 0 0 / 16px 16px;
-}
-
-.dev-texture-name {
-  display: block;
-  margin-top: 4px;
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.dev-texture-use {
-  display: block;
-  color: var(--text2);
-  font-size: 10px;
-}
-
-.dev-message {
+:global(.dev-message) {
   padding: 40px;
   text-align: center;
   color: var(--text2);
@@ -1698,15 +865,6 @@ onBeforeUnmount(() => {
 
   .dev-side {
     max-height: 80vh;
-  }
-
-  .dev-uv {
-    flex: 1 1 auto;
-    min-height: 260px;
-  }
-
-  .dev-tex-scroll {
-    max-height: 50%;
   }
 }
 </style>

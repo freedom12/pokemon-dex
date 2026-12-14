@@ -1,14 +1,8 @@
 // ─── 部件的绘制协议：任何一个通道画这个网格之前要上传什么 ─────────────────────────
 //
-// Unity 的着色器从材质 uniform 里读相机矩阵、光源、时钟；蒙皮开关、骨骼贴图、材质驱动算出来的值也在那里。
-// 这些都必须在"将要绘制"的那一刻上传，所以「怎么上传」是一条协议，不是某个回调里的私事：
-//
-//   - 主通道：three 在画每个网格前调用 part.upload（挂在 mesh.onBeforeRender 上）
-//   - 增强渲染的替身网格（阴影贴图、遮蔽预通道）：直接调同一个 part.upload，用那一遍的相机
-//
-// 协议挂在网格的 `userData.part` 上（`RenderDrawable`），拿到网格的任何人都不必知道它内部怎么算。
-// 以前它是一个裸的 `mesh.onBeforeRender` 闭包，替身网格只能把整个闭包偷走，还要伪造 scene / camera
-// 参数才能让里面的代码不炸。
+// 相机矩阵、光源、时钟、蒙皮与材质驱动的值都必须在"将要绘制"的那一刻上传，所以这是一条协议（挂在网格的
+// `userData.part` 上），不是某个回调里的私事：主通道和增强渲染的替身网格都调同一个 `part.upload`。
+// 见 docs/renderer.md#part-upload。
 
 import * as THREE from 'three'
 import type { DefaultTextures } from './materialFactory'

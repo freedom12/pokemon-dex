@@ -45,29 +45,10 @@ export type ModelViewPreset = 'front' | 'side' | 'top'
 export type ModelViewKey = ModelViewPreset | 'default'
 
 /**
- * How the viewer treats the game's ground cut. `MT/GroundEffect1st` discards every fragment below the model's
- * origin in the origin space of `hlslcc_mtx4x4_worldToOrigin` (a "ground effect" body that means to hide whatever
- * sinks below the ground: Mega Gengar's idle goes half a metre under it).
- *
- * The game never writes that matrix, and in this build it could not: `UnityEngine.MaterialPropertyBlock` has only
- * float / vector / texture setters (no matrix one), the model code (`MitakePrefabEntity.MaterialModifier` →
- * `ShaderProperty.Apply`) writes nothing but `SetFloat` / `SetVector`, and no decompiled game method calls
- * `Material.SetMatrix` or any global-matrix setter at all (the metadata has none). The name is in no managed string,
- * in no material (`m_Matrices` is absent from the bundles) and not in the shader's `Properties` either — its
- * reflection slot `_worldToOrigin` sits with the vertex globals, which only the engine fills, and it does not know
- * the name. So in Pokémon HOME the uniform stays a zero matrix: the origin-space height is 0 everywhere, `y < 0`
- * never holds, and nothing is ever discarded. The cut, and the mask's height falloff with it, are dead code there.
- *
- * - `origin`: feed the origin node's inverse, so the cut lands where the model's own floor is (the shader's intent;
- *   what the viewer has always done, and what gives Mega Gengar its flat bottom in the idle). This is the viewer's
- *   own reconstruction, not what the game does.
- * - `off`: leave the uniform at zero, as the shipped game does: nothing is cut, and the model shows everything it has
- *
- * The same matrix carries the origin-space height that `MT/GroundEffect1st` fades its screen-space ground mask with
- * (`_BottomLine`/`_TopLine` in centimetres above the origin). So the two go together: with the matrix at zero the
- * height is 0 everywhere, the fade evaluates to its full strength, and the whole body takes the ground-effect colour
- * — Mega Gengar turns magenta from head to toe instead of only below the waist. `off` is for comparing against the
- * game, not for removing the cut alone.
+ * 游戏的地面切割怎么处理：`MT/GroundEffect1st` 在原点空间里弃掉模型原点以下的片元（超级耿鬼的待机动作会扎进
+ * 地面半米）。游戏本体里那个矩阵从未被写入、恒为零，切割在游戏里其实是死代码；视图默认按原意裁到模型自己的
+ * 地面。`origin` 是查看器的重建，`off` 与出货版本一致，但会连带让地面遮罩整只变洋红。
+ * 见 docs/renderer.md#ground-cut-policy。
  */
 export type GroundCutPolicy = 'origin' | 'off'
 
@@ -226,13 +207,17 @@ export interface LoadedModelInfo {
    * again on each call, but the same array comes back until a UV input moves (a driver scrolling a texture), so
    * it can be polled every frame. Null when no shader samples the texture by mesh UVs.
    */
-  meshUvEdges: (textureIndex: number) => Float32Array | null
+  meshUvEdges: (file: string) => Float32Array | null
   /** 解码时跳过的部分（贴图解不开、动作读不出来、pass 找不到变体）：正常模型为空 */
   problems: BuildProblem[]
   /** 这个模型用到的材质（按 `ModelData.materials` 的顺序） */
   materials: ModelMaterialSummary[]
   /** 这个模型的部位（`ModelData.meshes`：每个渲染器/网格一个部位） */
   parts: ModelPartSummary[]
+  /** 节点树（含骨骼、网格挂载点与游戏留的驱动/显隐空节点） */
+  nodes: ModelNodeInfo[]
+  /** 每个蒙皮网格的骨骼；没有蒙皮时为空 */
+  skins: ModelSkinInfo[]
 }
 
 /** 材质的一个贴图槽：`_MainTex`、`_LightMap` 之类 */
@@ -314,6 +299,38 @@ export interface ModelPartDriver {
   slot: number
   property: string
   propertyType: number
+}
+
+/** 节点在模型里扮演的角色（一个节点可能同时是几种） */
+export type ModelNodeRole = 'mesh' | 'bone' | 'uv' | 'vis' | 'origin' | 'cluster'
+
+/** 节点树里的一项：骨骼、网格的挂载点、游戏留的驱动/显隐空节点都在里面 */
+export interface ModelNodeInfo {
+  /** `ModelData.nodes` 里的位置 */
+  index: number
+  name: string
+  /** 父节点；根节点是 -1 */
+  parent: number
+  /** 在树里的层级，根节点是 0 */
+  depth: number
+  /** 本地位置与缩放（模型单位）；旋转没进摘要 */
+  pos: [number, number, number]
+  scl: [number, number, number]
+  /** 资产里这个节点是启用的 */
+  active: boolean
+  roles: ModelNodeRole[]
+}
+
+/** 一个蒙皮网格的骨骼 */
+export interface ModelSkinInfo {
+  /** `ModelData.meshes` 里的位置 */
+  mesh: number
+  meshName: string
+  /** 根骨骼的节点下标；没有根骨骼时是 -1 */
+  rootBoneIndex: number
+  rootBone: string
+  bones: number
+  vertices: number
 }
 
 /** A texture of a loaded model, as uploaded to the GPU */

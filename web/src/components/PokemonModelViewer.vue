@@ -317,6 +317,8 @@ const emit = defineEmits<{
   loaded: [info: LoadedModelInfo]
   /** 模型加载失败；失败本身也写在引擎状态里，这一条是给页面自己的提示用的 */
   error: [message: string]
+  /** 视口里骨骼的显隐变了（设置菜单和页面上的按钮改的是同一个设置） */
+  'skeleton-change': [visible: boolean]
 }>()
 
 // ─── 偏好的读写（详情页和 /dev/model 共用一份）────────────────────────────────
@@ -563,6 +565,12 @@ function onDocumentPointerDown(e: PointerEvent) {
   showSettings.value = false
 }
 
+// 设置菜单里勾选"显示骨骼"和页面上的按钮是同一个设置：报了错页面就不会各存一份
+watch(
+  () => settings.showSkeleton,
+  (visible) => emit('skeleton-change', visible),
+)
+
 watch(showSettings, (open) => {
   // 捕获阶段：画布等元素自己处理按下事件时不会拦掉这一次
   if (open) document.addEventListener('pointerdown', onDocumentPointerDown, true)
@@ -654,20 +662,34 @@ onBeforeUnmount(() => {
   engine = null
 })
 
-/** 每渲染完一帧调用一次 `fn`，直到调用返回的函数被调用；给需要跟着模型当前状态刷新的页面用 */
-function onFrame(fn: () => void): () => void {
-  return engine ? engine.onFrame(fn) : () => {}
-}
-
 /**
- * 只看这些 submesh（键 `mesh:slot`，见 `LoadedModelInfo.parts[].slots`）；null 恢复全部。
- * 没有模型时什么也不做
+ * 交给页面的接口，只暴露一个 `api` 对象：页面拿 ref 后按 `viewerRef.value?.api.xxx()` 调，
+ * 以后往里加接口不必在页面那一层再补一遍透传。方法都经过 `engine` 的空值检查：
+ * 还没挂上引擎（或已经释放）时什么也不做，返回的函数照样能调用。
  */
-function setIsolatedSlots(keys: string[] | null): void {
-  engine?.setIsolatedSlots(keys)
+const api = {
+  /** 每渲染完一帧调用一次 `fn`，直到调用返回的函数被调用；给需要跟着模型当前状态刷新的页面用 */
+  onFrame(fn: () => void): () => void {
+    return engine ? engine.onFrame(fn) : () => {}
+  },
+
+  /** 只看这些 submesh（键 `mesh:slot`，见 `LoadedModelInfo.parts[].slots`）；null 恢复全部。没有模型时什么也不做 */
+  setIsolatedSlots(slots: { part: number; slot: number }[] | null): void {
+    engine?.setIsolatedSlots(slots)
+  },
+
+  /** 视口里显示/隐藏骨骼；和设置菜单里的开关是同一个设置，改完会发 `skeleton-change` */
+  setSkeletonVisible(visible: boolean): void {
+    settings.showSkeleton = visible
+  },
+
+  /** 高亮一根骨骼（节点下标，见 `LoadedModelInfo.nodes`）；null 取消 */
+  setBoneHighlight(index: number | null): void {
+    engine?.setBoneHighlight(index)
+  },
 }
 
-defineExpose({ onFrame, setIsolatedSlots })
+defineExpose({ api })
 </script>
 
 <style scoped>

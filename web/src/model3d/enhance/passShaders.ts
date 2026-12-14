@@ -1,28 +1,8 @@
 // ─── 增强渲染：独立通道的着色器 ────────────────────────────────────────────────
 //
-// 增强渲染里不是“Unity 着色器补丁”的程序（补丁在 enhancedShader.ts）：
-//
-//   - SOFT_SHADOW：软阴影滤波，模型的受光面（enhancedShader.ts 把它注入游戏着色器的补丁）和地面共用。阴影
-//     近实远虚：在被遮的点周围读阴影贴图的深度，得出遮挡物离这点多远，越远滤波越宽（percentage-closer soft
-//     shadows）。模型每帧只画一遍投影，深度既写进采样用的阴影贴图（比较采样器，读不出数值），也用 8 位写进
-//     它的颜色附件。
-//
-//   - GROUND_VS / GROUND_FS：地面。查看器没有地面（只有一个可选的网格线），增强渲染在模型的落地点放一块
-//     看不见的平面，只在模型的阴影落到的地方压暗背景，别处什么都不画。
-//
-//   - SURFACE_FS：遮蔽的预通道。先用主相机把模型再画一遍，这时的片元着色器：深度照常写进深度附件，颜色附件
-//     写该点的法线（视空间）。
-//
-//   - SCREEN_VS / OCCLUSION_FS / TEMPORAL_FS / FILTER_FS：环境光遮蔽（地平线式，屏幕空间）。过点的每个方向
-//     上找周围表面抬升的角度（地平线），被抬到多高，这一方向上就少了多大一块天空；离点越远的表面算得越少
-//     （OCCLUSION_FS）。每帧只取两三个方向，方向逐像素、逐帧不同，所以单帧有噪声：按深度和法线在邻域里
-//     平均一次，再和上一帧在同一表面位置（重投影）留下的累积结果合起来（TEMPORAL_FS），静止几帧后收敛为
-//     没有噪声的图。最后按画布的分辨率做一次不跨深度边缘的滤波，写进模型着色器读的贴图（FILTER_FS）。
-//     模型着色器补丁（enhancedShader.ts）把它乘进着色结果。
-//
-// 这些都不是游戏里的东西：游戏的着色器既没有地面，也没有遮蔽项。取值见 enhancedRender.ts。
-//
-// 注入的名字都以 `uEnh` / `_enh` 开头，变量用 `_` 前缀，避开 HLSLcc 生成的名字。
+// 不是"Unity 着色器补丁"的那几个程序：软阴影滤波（SOFT_SHADOW，受光面和地面共用）、地面、遮蔽预通道，以及环境
+// 光遮蔽的三步（方向采样 → 同一表面位置的累积 → 按画布分辨率滤波）。游戏里既没有地面也没有遮蔽项。
+// 见 docs/renderer.md#pass-shaders。
 
 /** `count` points spread over the unit disc, innermost first: Vogel's spiral, the golden angle from one to the next */
 function disc(count: number): [number, number][] {
@@ -82,30 +62,10 @@ void main() {
 `
 
 /**
- * The model's own shadow and its shadow on the ground come out of one filter: percentage-closer soft shadows,
- * a penumbra that widens with the distance from the shaded point to its casters. A shader that includes this
- * declares `uEnhShadowMap` (a `sampler2DShadow`: the shadow map), `uEnhShadowDepth` (the same depth as a number,
- * in the shadow target's colour), `uEnhShadowParams` (y: the depth bias, z: the narrowest penumbra, in canvas
- * pixels) and `uEnhPenumbra` (x: the widest penumbra in texels, y: how much wider it gets per unit of depth to
- * the casters, in texels, z: the radius around a point, in texels, in which they are looked for, w: the map's
- * width in texels).
- *
- * The penumbra is never narrower than the share `uEnhShadowParams.z` of a canvas pixel: where the casters are
- * close to the shaded point (the model's own shadow) the penumbra the light's size gives is a fraction of a pixel,
- * and an edge sharper than the pixel only aliases. So the shadow edges of the model are as soft as the ground's
- * at every distance of the camera, and widen with a close-up.
- *
- * A tap counts as shadowed when the map holds a caster there that is nearer to the light than the shaded point is.
- * The depth the point is compared at is taken from where the shaded surface itself stands at the tap's place when
- * that is nearer (to first order, from its slope), so that a surface does not shadow itself where it rises towards
- * the light; it is never taken from farther, since nothing farther from the light than the point can shadow it.
- *
- * The caller works out the slope and the pixel's footprint (`_enhSlope`, `_enhFootprint`) where derivatives are
- * allowed, i.e. outside any branch.
- *
- * The taps are written out one by one and not as loops: ANGLE turns the comparison sample of the shadow map into
- * a gradient instruction, and in a loop whose count it cannot see at compile time the compiler leaves the
- * derivatives undefined (its warning X3595).
+ * 模型的自身阴影和落地阴影共用的软阴影滤波（percentage-closer soft shadows）：半影随"被遮点到遮挡物的距离"
+ * 变宽，最窄不小于 `uEnhShadowParams.z` 个画布像素（比像素还锐的边只会走样）。比较用的深度取被遮表面在 tap 处
+ * 的自身高度（一阶近似就是它的斜率），所以朝光抬起的表面不会自遮。各 uniform 的含义与 16 次 tap 手写展开的
+ * 理由见 docs/renderer.md#pass-shaders。
  */
 export const SOFT_SHADOW = `
 /* the turn of the sample pattern, different from pixel to pixel so that the taps do not line up into a pattern.
@@ -288,26 +248,9 @@ vec2 _enhDepth16(float _viewDepth) {
 `
 
 /**
- * The frame's ambient occlusion of every texel of the pre-pass's depth texture `uEnhDepth` (the model, drawn from
- * the camera whose `uEnhCamera` these are). Horizon-based, in screen space: through the point, along a few
- * directions, the surface around it is read at growing distances; in each direction the sine of the steepest
- * angle it rises to over the point's tangent plane is the horizon. A direction sees less sky the higher its
- * horizon, in proportion to the square of its sine, so one two-sided direction (outwards and back) is short of
- * `(front^2 + back^2) / 2` of the sky. What lies farther than the neighbourhood's radius takes no part, and what
- * lies in between counts less the farther it is.
- *
- * The directions are turned and the steps shifted differently for every pixel and every frame, so the frame on its
- * own is noisy; TEMPORAL_FS averages it with the frames before. `uEnhAoParams` is x: the radius of the
- * neighbourhood in world units, y: its widest on screen in texels (the world radius shrinks where it is wider),
- * z: the focal length of the camera in texels, w: the frame count. `uEnhAoKernel` is x: how many directions this
- * frame takes, y: how far the surface beside the point may rise and still be taken for the point's own, in
- * texels of the radius (the depth buffer places a neighbouring pixel to about half a texel), z and w: the texel
- * of this buffer. `uEnhDepthTexel` is the texel of the depth texture.
- *
- * The depth texture is read where its pixels are, i.e. every place a sample falls in is taken as the centre of
- * the depth buffer's pixel there. A depth is known for a pixel's centre and for nowhere else: a position made
- * of an offset inside the pixel and that depth lies off the surface, towards the camera on a surface that
- * recedes along the offset, and would rise over the tangent plane of the point as often as not.
+ * 本帧的环境光遮蔽（地平线式，屏幕空间）：过点沿几个方向读周围表面，每个方向的"地平线正弦"决定它遮掉多少天空，
+ * 离点越远算得越少。方向与步长逐像素、逐帧不同，单帧有噪声，交给 TEMPORAL_FS 平均。各 uniform 的含义、深度只
+ * 知道到像素中心带来的边界见 docs/renderer.md#pass-shaders。
  */
 export const OCCLUSION_FS = `precision highp float;
 precision highp int;
@@ -385,17 +328,9 @@ void main() {
 `
 
 /**
- * Averages the frame's occlusion (`uEnhSource`, OCCLUSION_FS) with the frames before it (`uEnhHistory`: what this
- * pass wrote last time) into the same layout. First the frame's value is averaged over its neighbourhood: a texel
- * joins when its normal points the same way and its depth is where a flat continuation of the surface would put
- * it. Then the texel's surface position is found in the frame before (`uEnhPrevViewProj`: world to clip then,
- * `uEnhInvViewProj`: clip to world now) and the history there is taken if it was written at the same depth, i.e.
- * if it is the same surface and not one that was hidden or has moved; otherwise the frame starts afresh. The
- * history is read texel by texel and only the texels that fail are left out, so that beside a silhouette, where
- * the place is known to a texel and the depth to a slope, the rest is still used. The history is held to the
- * range of the frame's neighbourhood, widened a little (`OCCLUSION_SLACK`), so that a shadow whose occluder is
- * gone does not stay.
- * `uEnhTemporal` is x and y: the texel of the buffer, z: the share of the frame's value (1: no history).
+ * 把本帧遮蔽（`uEnhSource`）与之前各帧（`uEnhHistory`）平均：先在邻域里按法线和深度筛一遍，再按重投影找到它
+ * 在上一帧的表面位置，深度对得上才采纳历史；历史还被限制在本帧邻域的取值范围内（略微放宽），免得遮挡物已经消失
+ * 的阴影留在原地。细节见 docs/renderer.md#pass-shaders。
  */
 export const TEMPORAL_FS = `precision highp float;
 precision highp int;

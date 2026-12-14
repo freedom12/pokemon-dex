@@ -18,6 +18,9 @@ export interface SortKey {
   dist: number
 }
 
+/** 隔离键的 slot 进制（一个部位下 submesh 的 slot 都远小于它） */
+const SLOT_STRIDE = 1024
+
 export interface RuntimeMeshPartUserData extends PartUploadState {
   submesh: SubmeshData
   sort: SortKey
@@ -26,6 +29,7 @@ export interface RuntimeMeshPartUserData extends PartUploadState {
 }
 
 export interface RuntimeMesh {
+  userVisible: boolean
   md: MeshData
   group: THREE.Group
   skin: {
@@ -38,7 +42,6 @@ export interface RuntimeMesh {
   /** material drivers write here, one block per renderer material slot */
   blocks: Map<number, PropertyBlock>
   sort: SortKey
-  userVisible: boolean
   /** the renderer's enabled state in the current pose, before the viewer's own visibility toggle */
   enabled: boolean
 }
@@ -204,8 +207,8 @@ export class ModelAnimationController {
   speed = 1
   /** which visibility group is on display; the game leaves this at the first group */
   visibilityGroupIndex = 0
-  /** 只看这些 submesh 时非空（键 `mesh:slot`），其余不画；null 是全部显示（开发页的"隔离"用） */
-  private isolatedSlots: Set<string> | null = null
+  /** 只看这些 submesh 时非空（键 = mesh * 1024 + slot），其余不画；null 是全部显示 */
+  private isolatedSlots: Set<number> | null = null
 
   constructor(
     model: ModelData,
@@ -304,13 +307,9 @@ export class ModelAnimationController {
   }
 
   /**
-   * Plays a clip on the base layer as `playClip` does, but eases into it: for `duration` seconds the pose is blended
-   * from the one the base and loop layers held at the change to the clip's own, so that a change out of a looping
-   * idle at any phase does not jump (measured over the models with a roar clip: a plain change from mid-idle to the
-   * roar's first frame turns a bone by 22° at the median, 68° at the 90th percentile). The pose left behind is
-   * frozen; a node the new clip leaves alone eases to its rest pose. Only the pose is eased: what the renderers
-   * read from it (see `switched`) changes with the clip. The game cross-fades between states by the animator's
-   * transitions, which the bundles' layer data read here does not carry, so the duration is the caller's.
+   * 和 `playClip` 一样在 base 层播，但用 `duration` 秒淡入：从切换那一刻的姿势混到新动作的姿势，从任意相位的
+   * 循环待机切出去都不会跳（实测中位数转 22°、90 分位 68°）。只有姿势渐变，渲染器读的东西立刻换新；时长由
+   * 调用方给，因为 bundle 里没有 animator 的 transition。见 docs/renderer.md#animation-controller。
    */
   playClipBlended(index: number, duration: number): void {
     const from = duration > 0 && this.action ? this.capturePose() : null
@@ -395,12 +394,9 @@ export class ModelAnimationController {
   }
 
   /**
-   * Moves the base clip's playhead to `time` seconds into the clip (the viewer's progress bar). The stretch skipped
-   * over does not run its events: the loop layer takes the state the clip's own events leave at `time` — the last
-   * one up to there decides its weight, and while it is on its clock reads as though the clip had played on from
-   * the event that switched it on, so scrubbing to a time always shows the same pose. A clip with no such event up
-   * to `time` leaves the layer as it is. What Unity does with events after a rewind is not known (see the events
-   * port); this is the viewer's own rule.
+   * 把播放头移到 `time` 秒（进度条）。跳过去的那一段不跑事件：loop 层取"到这一刻为止最后一个事件留下的状态"，
+   * 所以拖到任何时间点都是同一副姿势。这是查看器自己的规则（Unity 倒带后怎么处理事件不得而知）。
+   * 见 docs/renderer.md#animation-controller。
    */
   seek(time: number): void {
     const action = this.action
@@ -652,24 +648,20 @@ export class ModelAnimationController {
     }
     const filter = this.isolatedSlots
     this.meshes.forEach((m, i) => {
-      const visible = m.userVisible && m.enabled
       let any = false
       for (const part of m.parts) {
         const ud = part.userData as RuntimeMeshPartUserData
-        const ok = filter === null || filter.has(i + ':' + ud.submesh.slot)
-        part.visible = visible && ok
+        const ok = filter === null || filter.has(i * SLOT_STRIDE + ud.submesh.slot)
+        part.visible = m.enabled && ok
         any = any || ok
       }
-      m.group.visible = visible && (filter === null || any)
+      m.group.visible = m.enabled && (filter === null || any)
     })
   }
 
-  /**
-   * 只看这些 submesh（键 `mesh:slot`，见 `LoadedModelInfo.parts[].slots`）；传 null 或空数组恢复全部。
-   * 一个 submesh 的每个 pass 共用同一个键，所以整块会一起显示。下一帧起生效
-   */
-  setIsolatedSlots(keys: string[] | null): void {
-    this.isolatedSlots = keys && keys.length ? new Set(keys) : null
+  /** 只看这些 submesh（部位下标 + slot）；null 或空数组恢复全部。下一帧起生效 */
+  setIsolatedSlots(slots: readonly { part: number; slot: number }[] | null): void {
+    this.isolatedSlots = slots && slots.length ? new Set(slots.map((s) => s.part * SLOT_STRIDE + s.slot)) : null
     this.applyVisibility()
   }
 

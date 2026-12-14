@@ -1,24 +1,7 @@
 // ─── 增强渲染：着色器补丁 ──────────────────────────────────────────────────────
 //
-// Rewrites the Unity shader sources the viewer has prepared (shaderPatcher.prepareShader's output) into their
-// enhanced form. The original sources are not touched: an enhanced material is a clone of the original that swaps
-// in this output from onBeforeCompile.
-//
-// Every injected name starts with `uEnh` / `vEnh` / `_enh`, away from the names HLSLcc generates (u_xlat*,
-// vs_TEXCOORD*, ...).
-//
-// Only four structures are hooked, each a fixed shape of this shader family (checked on 2026-12-09 against the
-// 31 variants the catalog's 3129 models draw with — enhancedRender.ts says which families are covered):
-//   1. the end of the vertex stage's main: by then `vs_TEXCOORD3` holds the world position the fragment stage
-//      shades with (the displaced vertex for MT/Displacement) and `in_NORMAL0` the skinned normal
-//   2. the toon light of the fragment stage: `L = max(1 - coef * (1 - saturate(N.L)), 0)`, its Gen9 form
-//      `saturate(1 - coef * N.L)`, or plain `saturate(N.L)` (MT/Standard2nd)
-//   3. the fragment stage's sample of the emission mask
-//   4. the sRGB encoding in front of the fragment stage's output (the line shaderPatcher.encodeSrgbOutput adds)
-//
-// The soft shadow filter is passShaders.ts's `SOFT_SHADOW`, included in front of the fragment stage's main; the
-// other programs of the enhanced render that are not a patched Unity stage (the ground that takes the model's
-// shadow, ambient occlusion) are there too.
+// 把准备好的 Unity 着色器源码改写成增强版（原源码不动，增强材质是克隆）。只挂四个固定结构：顶点阶段末尾、
+// 片元阶段的卡通光照、发光遮罩的采样、输出前的 sRGB 编码。见 docs/renderer.md#enhanced-shader。
 
 import { SOFT_SHADOW } from './passShaders'
 
@@ -222,14 +205,9 @@ const hasSampler = (fs: string, name: string): boolean =>
   new RegExp(String.raw`uniform\s+(?:(?:lowp|mediump|highp)\s+)?sampler2D\s+${name}\s*;`).test(fs)
 
 /**
- * The shadow term of the game's own shader. Its `DIRECTIONAL SHADOWS_SCREEN` variants scale the toon factor by
- * `max((atten - 1) * saturate(N.L) + 1, 0)` with `atten = raw * (1 - _LightShadowData.x) + _LightShadowData.x`
- * (MT/Bump: `u_xlat1.x = textureLod(hlslcc_zcmp_ShadowMapTexture, txVec0, 0.0); u_xlat9 = (-_LightShadowData.x) + 1.0;
- * u_xlat1.x = u_xlat1.x * u_xlat9 + _LightShadowData.x; u_xlat16_27 = u_xlat1.x + -1.0; u_xlat16_4.x = dot(N, L);
- * u_xlat16_4.x = clamp(u_xlat16_4.x, 0.0, 1.0); u_xlat16_27 = u_xlat16_4.x * u_xlat16_27 + 1.0; ... L = u_xlat16_27 * L`),
- * so `uEnhShadowParams.x` is `_LightShadowData.x`: the share of light a shadowed point keeps. The game samples
- * once (hard shadows); here `raw` is the soft shadow filter the ground shares (passShaders.ts's `SOFT_SHADOW`).
- * The slope and the pixel's footprint are read in front of the branch: derivatives are not defined in one.
+ * 游戏自己着色器里的阴影项：`DIRECTIONAL SHADOWS_SCREEN` 变体把卡通系数乘上
+ * `max((atten - 1) * saturate(N.L) + 1, 0)`，其中 `atten = raw * (1 - _LightShadowData.x) + _LightShadowData.x`。
+ * 游戏只采样一次（硬阴影），这里换成与地面共用的软阴影滤波；导数必须在分支外算。见 docs/renderer.md#enhanced-shader。
  */
 function shadowLines(light: string): string[] {
   return [
@@ -247,18 +225,9 @@ function shadowLines(light: string): string[] {
 }
 
 /**
- * A Cook-Torrance highlight from the light the stage shades with, added on top of the game's own highlight, which
- * stays as it is. The assets have no roughness or metal maps, so the roughness is the one whose lobe is as wide
- * as the game's: that highlight is Phong's `pow(dot(L, reflect(V, N)), _SpecularPower)`, which is the Blinn-Phong
- * exponent `4 * power` (the reflection turns twice the half vector's angle), and Beckmann / GGX take
- * `alpha² = 2 / (n + 2)` for it. The strength is the material's highlight scale (`uEnhSpecScale`), so the
- * artists' per-material weighting carries over. F0 is a dielectric's 0.04. The factor 3.14159265 puts the light
- * on the scale of the game's shading, where a white surface facing the light is 1. The visibility term is
- * Filament's `0.5 / mix(2 NoL NoV, NoL + NoV, roughness)`.
- *
- * Like the game's highlight, which is scaled by the shaded base colour where `_BaseColorAddEnable` is set, it is
- * multiplied by the colour the stage has shaded (see patchFragment): it brightens the material's own colour. A
- * white sheen over a coloured surface is what made the models look oily.
+ * Cook-Torrance 高光，叠在游戏自己的高光之上（那份保持不变）：粗糙度取"叶瓣和游戏的一样宽"的那个，强度乘材质的
+ * 高光倍率，再乘这一阶段已着色出来的颜色——白面盖一层白色光泽正是之前模型看起来油腻的原因。推导与常数见
+ * docs/renderer.md#enhanced-shader。
  */
 const SPECULAR_LINES = [
   '        vec3 _enhV = normalize(_WorldSpaceCameraPos.xyz - vEnhWorld);',

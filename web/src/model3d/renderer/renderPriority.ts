@@ -19,18 +19,9 @@ function swap<T>(items: T[], i: number, j: number): void {
 }
 
 /**
- * SmartPoint.Components.RenderPriorityController, for one model.
- *
- * Unity draws transparent renderers far to near, by the distance of their bounds centre from a perspective camera,
- * or by its view depth for an orthographic one. To override that, the game moves the bounds centre of every cluster
- * renderer. OnPreCull (libil2cpp.so 0x23E2BAC) does it every frame: it sorts the registered clusters in place by
- * WorldToScreenPoint(node.position).z with a selection sort, far ones first, then walks them in that order and gives
- * every enabled renderer d = min(d - step, distance of its root bone, of itself when it has none), starting from
- * float.MaxValue, and puts the centre on the camera ray through that bone at distance d. The distances along the
- * chain strictly decrease, so the clusters come out far to near and the renderers of each in array order, while the
- * first renderer keeps its real distance and other transparent renderers blend in by theirs.
- *
- * The viewer never culls, so a moved centre is nothing but the sort distance.
+ * 透明排序，对应游戏里的 SmartPoint.Components.RenderPriorityController（每个模型一份）。游戏靠每帧移动各
+ * cluster renderer 的包围盒中心来改写 Unity 的远到近顺序；查看器从不剔除，所以移动中心等价于给每个 renderer
+ * 一个排序距离。见 docs/renderer.md#render-priority。
  */
 export class RenderPriority {
   /** re-sorted in place like the game's registered list: equal depths keep the order of the last frame that differed */

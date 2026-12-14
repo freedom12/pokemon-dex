@@ -1,11 +1,7 @@
 // ─── 地面阴影：把阴影"乘"到场景的地面上（一块铺在地面上的乘法混合平面） ────────────
 //
-// 从 EnhancedRender 里拆出来的第二块：它只负责"阴影落在哪儿、压暗多少"，接收面由调用方给 ——
-// 模型查看页没有自己的地面，就用它铺的那块；大小对比的画面自己有地板，压暗就贴在那块地板上。
-//
-// 做法：一块 2×2 的平面，顶点着色器按 view-projection 把它铺到世界空间的落点上，片元着色器采样阴影贴图，
-// 算出这一点的遮挡，写进 alpha（乘法混合：1 保持背景，小于 1 压暗）。它和宿主自己的地面是共面的，
-// 靠 polygonOffset 稳定地压在它上面，不抢深度。
+// 只负责"阴影落在哪儿、压暗多少"，接收面由调用方给：模型查看页铺自己的平面，大小对比的画面贴在自己的地板上，
+// 共面的部分靠 polygonOffset 稳定压在上面。见 docs/renderer.md#ground-shadow。
 
 import * as THREE from 'three'
 import { ENH_UNIFORMS } from './enhancedShader'
@@ -27,21 +23,9 @@ const toSrgb = (c: number): number => (c <= 0.0031308 ? c * 12.92 : 1.055 * c **
 export const luminanceOf = (r: number, g: number, b: number): number => 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 /**
- * What the ground multiplies the canvas by where the model's shadow is darkest, for the shadow to look as deep as
- * the model's own. `strength` is the shadow strength times how much the ground faces the light (the game scales
- * its shadow term by N.L, so a surface reaches the shadow in proportion to the light it faces).
- *
- * The game shades `lerp(shade, lit, L)`, so a lit surface the light falls on squarely keeps, in the shadow, the
- * share `1 - strength * (1 - shade)` of its light. The background has no shade colour, and taking the same share
- * of its light would be nearly invisible where it is dark: lightness (CIE L*) is the cube root of luminance, so
- * the same share is a smaller drop in lightness the darker a colour is. So the drop in lightness is matched
- * instead: the background loses as much lightness as a lit surface of `REFERENCE_LUMINANCE` does.
- *
- * A background brighter than that reference gets the drop in full and no more (gain 1): on the light floor of the
- * size comparison the shadow then runs as deep as the model's own, instead of fading on a bright surface. Only
- * darker backgrounds are amplified, up to `MAX_LIGHTNESS_GAIN`, where the same drop would otherwise vanish.
- *
- * `background` is the clear colour, as the canvas shows it (sRGB-encoded); the factor is for that same space.
+ * 阴影最深处地面乘的那点颜色：游戏着色是 `lerp(shade, lit, L)`，但背景没有暗面色，取同一个比例在暗处几乎看不
+ * 出来，所以这里匹配的是亮度的跌幅（以 `REFERENCE_LUMINANCE` 的受光面为准）：亮背景只掉这么多，暗背景最多放大
+ * `MAX_LIGHTNESS_GAIN` 倍。推导见 docs/renderer.md#ground-shadow。
  */
 export function groundFactor(background: THREE.Color, strength: number, shade: number): number {
   const linear = [toLinear(background.r), toLinear(background.g), toLinear(background.b)]

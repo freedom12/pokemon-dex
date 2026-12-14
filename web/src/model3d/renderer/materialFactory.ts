@@ -1,5 +1,13 @@
 import * as THREE from 'three'
-import type { DecodedTextureBuffer, MaterialData, MaterialPassData, PreparedShader, TextureInfo, UniformTypeInfo } from '../types/model'
+import type {
+  DecodedTextureBuffer,
+  MaterialData,
+  MaterialPassData,
+  PreparedShader,
+  ShaderPropDef,
+  TextureInfo,
+  UniformTypeInfo,
+} from '../types/model'
 
 function makeSolidTexture(
   r: number,
@@ -189,6 +197,87 @@ function defaultBuiltinValue(info: UniformTypeInfo): unknown {
   }
 }
 
+/**
+ * 一个 uniform 的绑定现场：名字、shader 声明的类型、材质数据、shader 里的默认属性、贴图表与内置兜底贴图。
+ * resolver 只读它，不碰别的。
+ */
+interface UniformContext {
+  u: string
+  info: UniformTypeInfo
+  m: MaterialData
+  defs: Record<string, ShaderPropDef>
+  texMap: Map<string, THREE.Texture>
+  defaults: DefaultTextures
+}
+
+/** 给出这个 uniform 的值；返回 undefined 表示"这一档管不了"，交给下一个 resolver */
+type UniformResolver = (c: UniformContext) => unknown
+
+/**
+ * uniform 的取值顺序：从上往下问，第一个给出值的算数。顺序就是 Unity 的观感——材质里设过的压过 shader
+ * 声明的默认值，声明的默认值压过内置零值。以前是一串 else-if，现在排成表：多一档只是在表里插一行，
+ * 不用再动缩进和分支顺序。
+ */
+const UNIFORM_RESOLVERS: readonly UniformResolver[] = [
+  // 采样器：材质里绑了贴图就用那张，否则用 shader 声明的默认贴图（white / black / gray / bump / red）
+  ({ u, info, m, defs, texMap, defaults }) => {
+    if (!info.type.startsWith('sampler')) return undefined
+    const slot = m.textures[u]
+    if (slot?.tex) return texMap.get(slot.tex.file) ?? defaults.white
+    return defs[u] ? getDefaultTexture(defaults, defs[u].tex) : defaults.white
+  },
+
+  // 材质里的矩阵属性：个数对得上才算（mat4 要 16 个、mat3 要 9 个），对不上当没有
+  ({ u, info, m }) => {
+    const matrix = m.matrices?.[u]
+    return matrix && isMatrixValue(info.type, matrix) ? matrixFromRowMajor(info.type, matrix) : undefined
+  },
+
+  // 贴图的 _ST（缩放 + 平移）：材质里的同名贴图属性给出 tiling/offset，没有就用 Unity 的默认 (1,1,0,0)
+  ({ u, m }) => {
+    if (!u.endsWith('_ST')) return undefined
+    const slot = m.textures[u.slice(0, -3)]
+    return slot ? new THREE.Vector4(slot.st[0], slot.st[1], slot.st[2], slot.st[3]) : new THREE.Vector4(1, 1, 0, 0)
+  },
+
+  // 贴图的 _TexelSize：一张纹素在 UV 里的大小，后两位是贴图原尺寸；没有贴图按 1×1 算
+  ({ u, m }) => {
+    if (!u.endsWith('_TexelSize')) return undefined
+    const tex = m.textures[u.slice(0, -10)]?.tex
+    const w = tex?.w || 1
+    const h = tex?.h || 1
+    return new THREE.Vector4(1 / w, 1 / h, w, h)
+  },
+
+  // 颜色：材质里设过的，或 shader 声明成颜色（type 0 / 1）的属性。type 0 是 sRGB，要转成线性再进着色器
+  ({ u, info, m, defs }) => {
+    const def = defs[u]
+    if (!(u in m.colors) && !(def && (def.type === 0 || def.type === 1))) return undefined
+    // 材质里设过就用材质的值，否则用 shader 声明的默认值（类型上两者必有一个）
+    const raw = m.colors[u] ?? def?.value
+    if (!raw) return undefined
+    const c = (def ? def.type === 0 : true)
+      ? [srgbToLinear(raw[0]), srgbToLinear(raw[1]), srgbToLinear(raw[2]), raw[3]]
+      : raw
+    return sizeVec(info.type, c)
+  },
+
+  // 浮点：材质里设过的标量。这一档不看声明类型——Unity 会把标量属性绑到任何 uniform 上
+  ({ u, m }) => (u in m.floats ? m.floats[u] : undefined),
+
+  // shader 声明的默认属性：标量类型取第一个数，其余的按声明类型铺成向量
+  ({ u, info, defs }) => {
+    const def = defs[u]
+    if (!def) return undefined
+    return info.type === 'float' || info.type === 'int' || info.type === 'bool'
+      ? def.value[0]
+      : sizeVec(info.type, def.value)
+  },
+
+  // 兜底：声明了却哪都没给的 uniform 也要有值，否则 three 会把 undefined 塞进着色器
+  ({ info }) => defaultBuiltinValue(info),
+]
+
 export interface MaterialUserData {
   queue: number
   matIndex: number
@@ -208,41 +297,12 @@ export function buildUnityMaterial(
   const defs = sh.props || {}
 
   for (const [u, info] of Object.entries(sh.types)) {
-    let v: unknown
-    const matrix = m.matrices?.[u]
-    if (info.type.startsWith('sampler')) {
-      const t = m.textures[u]
-      if (t?.tex) {
-        v = texMap.get(t.tex.file) ?? defaults.white
-      } else {
-        v = defs[u] ? getDefaultTexture(defaults, defs[u].tex) : defaults.white
-      }
-    } else if (matrix && isMatrixValue(info.type, matrix)) {
-      v = matrixFromRowMajor(info.type, matrix)
-    } else if (u.endsWith('_ST') && m.textures[u.slice(0, -3)]) {
-      const st = m.textures[u.slice(0, -3)].st
-      v = new THREE.Vector4(st[0], st[1], st[2], st[3])
-    } else if (u.endsWith('_ST')) {
-      v = new THREE.Vector4(1, 1, 0, 0)
-    } else if (u.endsWith('_TexelSize')) {
-      const t = m.textures[u.slice(0, -10)]
-      const w = t?.tex?.w || 1
-      const h = t?.tex?.h || 1
-      v = new THREE.Vector4(1 / w, 1 / h, w, h)
-    } else if (u in m.colors || (defs[u] && (defs[u].type === 0 || defs[u].type === 1))) {
-      const raw = m.colors[u] || defs[u].value
-      const isColor = defs[u] ? defs[u].type === 0 : true
-      const c = isColor ? [srgbToLinear(raw[0]), srgbToLinear(raw[1]), srgbToLinear(raw[2]), raw[3]] : raw
-      v = sizeVec(info.type, c)
-    } else if (u in m.floats) {
-      v = m.floats[u]
-    } else if (defs[u]) {
-      v =
-        info.type === 'float' || info.type === 'int' || info.type === 'bool'
-          ? defs[u].value[0]
-          : sizeVec(info.type, defs[u].value)
-    } else {
-      v = defaultBuiltinValue(info)
+    // 从左到右问一遍 resolver：第一个给出值的就是它
+    const ctx: UniformContext = { u, info, m, defs, texMap, defaults }
+    let v: unknown = undefined
+    for (const resolve of UNIFORM_RESOLVERS) {
+      v = resolve(ctx)
+      if (v !== undefined) break
     }
     uniforms[u] = { value: v }
   }

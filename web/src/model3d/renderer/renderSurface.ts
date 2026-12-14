@@ -1,16 +1,8 @@
 // ─── 渲染表面：一个 canvas 上的渲染器、场景、循环，和它们的不变量 ───────────────────
 //
-// 单模型的查看器（renderer/modelViewerEngine.ts）和大小对比的队伍（lineup/lineupScene.ts）都建在它上面。
-// 这里放的是"用游戏原版着色器画 Unity 模型"这件事本身要求的、漏掉不会报错只会让画面悄悄不对的东西：
-//
-//   - Unity 的着色器在 GLES3 里自己编码 sRGB，所以 three 的色彩管理要关掉、输出用线性；
-//   - 火焰 / 烟雾的模板通道要 stencil，截图（preserveDrawingBuffer）也要那一个上下文；
-//   - 透明部件按 Unity 的队列 + RenderPriority 算出的距离排序（compareTransparent），宿主要告诉它场上有谁；
-//   - 模型着色器的时钟（`_Time` 等）由场景推进，暂停时也照走；
-//   - 画布尺寸跟着父元素走，相机宽高比一起更新。
-//
-// 宿主只提供"这一帧要做什么"：`start(onFrame)` 之后每帧拿到 dt。导出视频那种自己按固定步长推的用法，
-// 用 `setManual(true)` + `advance(dt, draw)`。
+// 单模型查看器和大小对比的队伍都建在它上面。"用游戏原版着色器画 Unity 模型"这件事要求的、漏掉不会报错只会
+// 让画面悄悄不对的东西（sRGB 编码、模板通道、透明排序、时钟、画布尺寸）都在这里；宿主只说"这一帧要做什么"。
+// 见 docs/renderer.md#render-surface。
 
 import * as THREE from 'three'
 import { compareTransparent, ModelEnvironment, updateTransparentOrder, type MountedModel } from './modelRuntime'

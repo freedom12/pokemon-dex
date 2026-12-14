@@ -10,16 +10,9 @@ export interface HomeViewerFraming {
 }
 
 /**
- * How Pokémon HOME's model viewer frames a Pokémon. It never measures the model: the master data alone decides.
- *
- * PokemonSetController.InitModelForUI (libil2cpp.so 0x1C5AA98) scales the model by scale1 * GetScaleFix(View) =
- * scale1/100 * scaleView/100 and puts it at positionOffset. ModelController2.Init (0x1C51678) then sets the model's
- * height to 0 (to (1 - scale) / 2 for pm0094_51_00, Mega Gengar), aims at viewCenterYFix/100 above it and places
- * the camera 4.5 units in front, straight on. The view is one model unit high above and below the look-at point
- * (its zoom limits are orthographic sizes), so a Pokémon has its real size on screen: wide or tall appendages such
- * as smoke cannot move or shrink it.
- *
- * The viewer keeps the model at its own scale, so everything is divided by the model scale here.
+ * 游戏查看器的取景：它从不测量模型，只有主数据说了算（按主数据缩放、抬高、瞄准，相机放在正前方 4.5 个单位，
+ * 视野上下各一个模型单位）。查看器让模型保持自己的尺度，所以这里所有的量都先除以模型缩放。
+ * 见 docs/renderer.md#framing。
  */
 export function homeViewerFraming(view: ModelViewParams | null, modelName: string): HomeViewerFraming | null {
   const scale = view?.scale

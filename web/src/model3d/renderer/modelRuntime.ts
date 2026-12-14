@@ -1,12 +1,8 @@
 // ─── 模型层：一个 BuiltModel 进场景，以及它每次绘制前要上传的东西 ─────────────────
 //
-// 解码层（unity / texture / builder）交出的是纯数据 BuiltModel。这一层把它变成 three 里能画的东西：骨骼、
-// 蒙皮贴图、网格、材质、动画控制器、透明排序用的距离，和每次绘制前 Unity 内建 uniform 的上传；另外是两件
-// 不需要渲染的事：量一个动作全程的包围盒（给没有渲染器的地方用，如后台线程）、读网格的 UV 布局。
-//
-// 一个场景里所有模型共用一个 ModelEnvironment：光源与时钟（sceneLight.ts 的 SceneLight）、Unity 的内置贴图、
-// 准备好的着色器。单模型的查看器（modelViewerEngine.ts）和多模型的大小对比（lineup/）都建在这一层上，
-// 模型的画法只有这一份。
+// 把解码层的纯数据变成 three 里能画的东西，并持有所有模型共用的 ModelEnvironment（光源与时钟、内置贴图、
+// 准备好的着色器）。单模型查看器和多模型的大小对比都建在这一层上，模型的画法只有这一份。
+// 见 docs/renderer.md#model-runtime。
 
 import * as THREE from 'three'
 import type { BuiltModel, MeshData, ModelData, PreparedShader, ShaderVariantKey, TextureInfo } from '../types/model'
@@ -86,7 +82,6 @@ export interface MountedModel {
   /** The textures as uploaded to the GPU */
   textures: ModelTextureInfo[]
   /** The files of `textures`, in the same order */
-  textureFiles: string[]
   tris: number
 }
 
@@ -193,15 +188,12 @@ export function mountModel(built: BuiltModel, env: ModelEnvironment, options: Mo
   }
   const texMap = new Map<string, THREE.Texture>()
   const textures: ModelTextureInfo[] = []
-  /** the files of `textures`, in the same order */
-  const textureFiles: string[] = []
   for (const info of texInfos.values()) {
     const mem = built.textures.get(info.file)
     if (!mem) continue
     const tex = createDataTextureFromBuffer(info, mem)
     texMap.set(info.file, tex)
     disposables.push(tex)
-    textureFiles.push(info.file)
     textures.push({
       name: info.name,
       file: info.file,
@@ -330,7 +322,6 @@ export function mountModel(built: BuiltModel, env: ModelEnvironment, options: Mo
     meshes,
     disposables,
     textures,
-    textureFiles,
     tris: model.tris,
   }
 }
@@ -561,12 +552,9 @@ function uvSignature(model: MountedModel): string {
 const NO_ST: [number, number, number, number] = [1, 1, 0, 0]
 
 /**
- * The UV transform a slot is sampled with, read off the shader programs. In the Standard shaders every slot takes
- * the colour map's coordinates, `uv[_ColorMapUvIndex] * _Col0Tex_ST + _ColorBaseU/V` — the emission maps too unless
- * their switch sends them to layer 1 — although the material stores its own scale / offset for each slot;
- * `_L1Col0Tex` has its own. The sphere map is not sampled by mesh UVs. Fire, smoke, parallax height and displacement
- * maps use their own `_ST` on their own UV set (fire and smoke scroll theirs). A slot the pass's shader does not
- * declare gives null.
+ * 一个贴图槽实际按哪套 UV、经过什么变换被采样：从着色器程序里读，而不是从材质里读。Standard 系的槽都取颜色图的
+ * 坐标（发光贴图除开关把它送到 layer 1），球面环境图不按网格 UV 采样，火焰 / 烟雾等各有自己的 `_ST` 与 UV 集；
+ * pass 的着色器没声明这个槽就给 null。见 docs/renderer.md#uv-layout。
  */
 function slotUvTransform(slot: string, v: PassValues): UvTransform | null {
   // uv * st + offset, per axis
@@ -636,12 +624,9 @@ function slotUvTransform(slot: string, v: PassValues): UvTransform | null {
 }
 
 /**
- * The edges of the UV layout of every submesh whose material samples the texture `file`, where the shader samples
- * them: the mesh UV set its shader picks under the transform that shader applies to the slot (`slotUvTransform`), with
- * the uniform values as of the last frame, and not wrapped into 0..1. Four numbers per edge: u and v of both ends.
- * A submesh drawn by several passes shares one geometry, so each geometry is read once, a layout two slots share is
- * listed once, and an edge is listed once however many triangles share it. Null when no shader samples the texture by
- * mesh UVs (the sphere map).
+ * 材质采样 `file` 这张贴图的每个 submesh 的 UV 边：位置就是着色器采样的位置（用上一帧的 uniform，不折回
+ * 0..1），每条边四个数（两端的 u、v）。多 pass 共用一份 geometry 时只读一次，同一布局只列一次，同一条边
+ * 只列一次；没有任何着色器按网格 UV 采这张贴图时返回 null。见 docs/renderer.md#uv-layout。
  */
 function readMeshUvEdges(model: MountedModel, file: string): Float32Array | null {
   const { model: data, meshes } = model.anim
@@ -701,11 +686,10 @@ function readMeshUvEdges(model: MountedModel, file: string): Float32Array | null
  * (`readMeshUvEdges`). A driver can move a UV transform from frame to frame: the layout is read again only when one
  * did, so a caller polling it gets the same array while nothing moved.
  */
-export function createMeshUvEdgesReader(model: MountedModel): (textureIndex: number) => Float32Array | null {
+export function createMeshUvEdgesReader(model: MountedModel): (file: string) => Float32Array | null {
   /** the last UV layouts, with the UV inputs they were read at */
   const uvCache = new Map<string, { sig: string; edges: Float32Array | null }>()
-  return (textureIndex) => {
-    const file = model.textureFiles[textureIndex]
+  return (file) => {
     if (!file) return null
     const sig = uvSignature(model)
     const hit = uvCache.get(file)

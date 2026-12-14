@@ -3,7 +3,29 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { ModelLibrary } from '../assets/library'
 import { DEFAULT_ENHANCED_RENDER_SETTINGS, EnhancedRender } from '../enhance/enhancedRender'
 import type { BuiltModel, ShaderVariantKey } from '../types/model'
-import type { EnhancedRenderSettings, GroundCutPolicy, LightingSettings, LoadedModelInfo, ModelFloatUsage, ModelMaterialSummary, ModelPartSummary, ModelScaleMode, ModelViewKey, ModelViewParams, ModelViewPreset, ViewerEngineOptions, ViewerExtension, ViewerFrameContext, ViewerSettings, ViewerState, ViewerStatus, ViewAxis } from '../types/viewer'
+import type {
+  EnhancedRenderSettings,
+  GroundCutPolicy,
+  LightingSettings,
+  LoadedModelInfo,
+  ModelFloatUsage,
+  ModelMaterialSummary,
+  ModelNodeInfo,
+  ModelNodeRole,
+  ModelPartSummary,
+  ModelScaleMode,
+  ModelSkinInfo,
+  ModelViewKey,
+  ModelViewParams,
+  ModelViewPreset,
+  ViewerEngineOptions,
+  ViewerExtension,
+  ViewerFrameContext,
+  ViewerSettings,
+  ViewerState,
+  ViewerStatus,
+  ViewAxis,
+} from '../types/viewer'
 import { createMeshUvEdgesReader, disposeModel, type MountedModel, mountInto } from './modelRuntime'
 import { RenderSurface } from './renderSurface'
 import { ViewDirector, type Framing } from './viewDirector'
@@ -25,6 +47,8 @@ const DEFAULT_VIEW_DIRECTION = new THREE.Vector3(0.35, 0.22, 1).normalize()
 const GROUND_OCCLUDER_DEPTH = 1e-3
 /** 那块平面比默认相机的距离大多少倍：够大就行，它的边看不见（它不画颜色） */
 const GROUND_OCCLUDER_SPAN = 6
+/** 骨骼高亮球的颜色：在深海背景和骨架线里都跳出来 */
+const BONE_HIGHLIGHT_COLOR = 0xffc23d
 /** 视角坐标系的那三条轴：模型空间的 +X（它的左侧）、+Y（上）、+Z（正面） */
 const VIEW_AXES: { key: ModelViewPreset; dir: THREE.Vector3 }[] = [
   { key: 'side', dir: new THREE.Vector3(1, 0, 0) },
@@ -81,6 +105,10 @@ export class ModelViewerEngine {
   private lastViewKey: ModelViewKey | null = null
   private skelHelper: THREE.SkeletonHelper | null = null
   private showSkeleton = false
+  /** 高亮的那根骨骼（节点下标）与它的标记球；骨骼页选中一行时用 */
+  private boneHighlightIndex: number | null = null
+  private boneHighlight: THREE.Mesh | null = null
+  private readonly highlightScale = new THREE.Vector3()
   private disposed = false
   private loadToken = 0
   private activeAbort: AbortController | null = null
@@ -144,9 +172,11 @@ export class ModelViewerEngine {
     this.scene.add(this.grid)
 
     // 地面挡住它下面的东西：一块不画颜色、只写深度的平面。摆位与大小每次取景跟着落地点走（applyFraming）
+    // 只画朝上的那一面（FrontSide）：相机沉到地面以下时这一面被背面剔除，于是它什么也不挡——
+    // 否则从下面看模型会被这块平面整个盖住（模型"消失"）
     this.groundOccluder = new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1),
-      new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide }),
+      new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.FrontSide }),
     )
     this.groundOccluder.rotation.x = -Math.PI / 2
     // 在地面阴影（renderOrder -1）和模型之前画：先把深度钉住，后面比它低的片元都过不了深度测试
@@ -253,10 +283,12 @@ export class ModelViewerEngine {
       expressions: facts.expressions,
       textures: model.textures,
       // the layout is the one on show only while this model is
-      meshUvEdges: (textureIndex) => (this.current === runtime ? uvEdges(textureIndex) : null),
+      meshUvEdges: (file) => (this.current === runtime ? uvEdges(file) : null),
       problems: built.problems,
-      materials: summarizeMaterials(built),
+      materials: summarizeMaterials(built, model),
       parts: summarizeParts(built.model),
+      nodes: summarizeNodes(built.model),
+      skins: summarizeSkins(built.model),
     }
     this.modelInfo = info
     return info
@@ -273,6 +305,8 @@ export class ModelViewerEngine {
     }
     this.current = null
     this.modelInfo = null
+    this.boneHighlightIndex = null
+    if (this.boneHighlight) this.boneHighlight.visible = false
     this.stageVersion++
     this.emitState()
   }
@@ -520,12 +554,9 @@ export class ModelViewerEngine {
 
   /** Shows another of the model's visibility groups, such as Alcremie's sweets; takes effect on the next frame.
    *  Models without several groups ignore it. */
-  /**
-   * 只看这些 submesh（键 `mesh:slot`，见 `LoadedModelInfo.parts[].slots`）；null 恢复全部。
-   * 没有模型时什么也不做
-   */
-  setIsolatedSlots(keys: string[] | null): void {
-    this.current?.anim.setIsolatedSlots(keys)
+  /** 只看这些 submesh（部位下标 + slot，见 `LoadedModelInfo.parts[].slots`）；null 恢复全部 */
+  setIsolatedSlots(slots: readonly { part: number; slot: number }[] | null): void {
+    this.current?.anim.setIsolatedSlots(slots)
   }
 
   setVisibilityGroup(index: number): void {
@@ -549,6 +580,44 @@ export class ModelViewerEngine {
     this.showSkeleton = visible
     if (this.skelHelper) this.skelHelper.visible = visible
     this.emitState()
+  }
+
+  /**
+   * 高亮一根骨骼：在这个节点的世界位置放一个小球（不受深度遮挡，模型内部也能看见），
+   * null 取消。骨骼页选中某一行时用；球每帧跟着姿态走，所以动画播着也贴得住。
+   */
+  setBoneHighlight(index: number | null): void {
+    this.boneHighlightIndex = index
+    this.frameBoneHighlight()
+  }
+
+  /** 把高亮球挪到当前姿态下的骨骼位置；没有选中或没有模型时藏起来 */
+  private frameBoneHighlight(): void {
+    const node = this.boneHighlightIndex === null ? null : this.current?.anim.nodes[this.boneHighlightIndex]
+    if (!node) {
+      if (this.boneHighlight) this.boneHighlight.visible = false
+      return
+    }
+    if (!this.boneHighlight) {
+      const material = new THREE.MeshBasicMaterial({
+        color: BONE_HIGHLIGHT_COLOR,
+        depthTest: false,
+        depthWrite: false,
+        toneMapped: false,
+      })
+      this.boneHighlight = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), material)
+      // 模型网格的 renderOrder 是"材质队列 × 10 + pass 序号"（见 modelRuntime），最大到几万；
+      // 球要排在它们后面，否则先被画出来、再被不透明模型整个盖住
+      this.boneHighlight.renderOrder = 1e6
+      this.boneHighlight.frustumCulled = false
+      this.scene.add(this.boneHighlight)
+    }
+    node.updateWorldMatrix(true, false)
+    node.getWorldPosition(this.boneHighlight.position)
+    // 大小跟着模型走：大约是包围盒对角线的 1.5%，远近都一样看得见
+    const size = this.current?.bounds.getSize(this.highlightScale).length() ?? 1
+    this.boneHighlight.scale.setScalar(Math.max(size * 0.015, 0.003))
+    this.boneHighlight.visible = true
   }
 
   setAutoRotate(enabled: boolean): void {
@@ -593,6 +662,7 @@ export class ModelViewerEngine {
       }
       this.extension.beforeFrame(frame)
     }
+    this.frameBoneHighlight()
     this.renderer.render(this.scene, this.camera)
     for (const fn of this.frameListeners) fn()
   }
@@ -628,19 +698,25 @@ export class ModelViewerEngine {
     }
     this.groundOccluder.geometry.dispose()
     this.groundOccluder.material.dispose()
+    if (this.boneHighlight) {
+      this.scene.remove(this.boneHighlight)
+      this.boneHighlight.geometry.dispose()
+      const material = this.boneHighlight.material
+      if (Array.isArray(material)) material.forEach((m) => m.dispose())
+      else material.dispose()
+      this.boneHighlight = null
+    }
     // 扩展（增强渲染）是引擎造的，引擎释放
     this.extension?.dispose?.()
     // 渲染器、环境、循环和尺寸监听都归 surface
     this.surface.dispose()
   }
 }
-/** 一个模型的材质摘要：给开发页按部位看材质用，带上它用了哪些贴图和哪些部位在用 */
-function summarizeMaterials(built: BuiltModel): ModelMaterialSummary[] {
-  const { model } = built
-  // 贴图在载入后的顺序：materials 里第一次出现的顺序，解不开的跳过（见 modelRuntime 的 texInfos）
-  const texIndex = new Map<string, number>()
-  for (const t of collectTextureFiles(built)) texIndex.set(t, texIndex.size)
-  // 每个变体的 GLSL 里出现过哪些标识符，用来判断材质属性有没有真的被采样（按变体缓存）
+/** 材质摘要：贴图槽下标与 `modelRuntime` 挂载时的贴图顺序一致 */
+function summarizeMaterials(built: BuiltModel, model: MountedModel): ModelMaterialSummary[] {
+  const { model: data } = built
+  const texIndex = new Map(model.textures.map((t, i) => [t.file, i]))
+  // 每个变体 GLSL 里出现过的标识符（按变体缓存），用来判断属性是否真的被采样
   const shaderIdentifiers = new Map<string, Set<string>>()
   const identifiersOf = (key: string): Set<string> | null => {
     const variant = built.shaders.get(key as ShaderVariantKey)
@@ -657,7 +733,7 @@ function summarizeMaterials(built: BuiltModel): ModelMaterialSummary[] {
     }
     return ids
   }
-  const materials: ModelMaterialSummary[] = model.materials.map((m, index) => ({
+  const materials: ModelMaterialSummary[] = data.materials.map((m, index) => ({
     index,
     name: m.name,
     shaderName: m.shaderName,
@@ -686,7 +762,7 @@ function summarizeMaterials(built: BuiltModel): ModelMaterialSummary[] {
     })),
     usedBy: [],
   }))
-  for (const part of summarizeParts(model)) {
+  for (const part of summarizeParts(data)) {
     for (const s of part.slots) {
       materials[s.material]?.usedBy.push({ part: part.index, partName: part.name, slot: s.slot })
     }
@@ -715,18 +791,73 @@ function floatUsageOf(
   return usage
 }
 
-/** 贴图按 modelRuntime 里挂载时的顺序排（`usedBy` 与页面的贴图列表都按它） */
-function collectTextureFiles(built: BuiltModel): string[] {
-  const files: string[] = []
-  const seen = new Set<string>()
-  for (const m of built.model.materials) {
-    for (const s of Object.values(m.textures)) {
-      if (!s.tex || seen.has(s.tex.file)) continue
-      seen.add(s.tex.file)
-      if (built.textures.has(s.tex.file)) files.push(s.tex.file)
-    }
+/**
+ * 节点树摘要（骨架页用）：父级、层级、本地位置与缩放，以及这个节点在模型里扮演什么角色——
+ * 挂网格（mesh）、蒙皮骨骼（bone）、ShaderProperty 驱动（uv）、显隐驱动（vis）、模型原点（origin）、
+ * 透明簇（cluster）。角色只是"这个节点被谁用到"，一个节点可以同时是网格挂载点和驱动节点。
+ */
+function summarizeNodes(model: BuiltModel['model']): ModelNodeInfo[] {
+  const roles = new Map<number, Set<ModelNodeRole>>()
+  const add = (i: number, role: ModelNodeRole): void => {
+    if (i < 0 || i >= model.nodes.length) return
+    const set = roles.get(i) ?? new Set<ModelNodeRole>()
+    set.add(role)
+    roles.set(i, set)
   }
-  return files
+  for (const mesh of model.meshes) add(mesh.node, 'mesh')
+  for (const mesh of model.meshes) for (const bone of mesh.skin?.bones ?? []) add(bone, 'bone')
+  for (const d of model.shaderDrivers) {
+    add(d.node, 'uv')
+    add(d.overrideNode, 'uv')
+  }
+  for (const d of model.visDrivers) add(d.node, 'vis')
+  add(model.originNode, 'origin')
+  for (const c of model.clusters) add(c.node, 'cluster')
+
+  // 层级：从每个节点往上走到已知层级或根，再自上而下补出来（父子顺序不保证，环也不至于死循环）
+  const depths = new Map<number, number>()
+  for (let i = 0; i < model.nodes.length; i++) {
+    if (depths.has(i)) continue
+    const chain: number[] = []
+    const seen = new Set<number>()
+    let cur = i
+    while (cur >= 0 && cur < model.nodes.length && !depths.has(cur) && !seen.has(cur)) {
+      seen.add(cur)
+      chain.push(cur)
+      const parent = model.nodes[cur].parent
+      cur = parent === cur ? -1 : parent
+    }
+    let depth = cur >= 0 && depths.has(cur) ? (depths.get(cur) ?? 0) + 1 : 0
+    for (let k = chain.length - 1; k >= 0; k--) depths.set(chain[k], depth++)
+  }
+
+  return model.nodes.map((n, index) => ({
+    index,
+    name: n.name,
+    parent: n.parent,
+    depth: depths.get(index) ?? 0,
+    pos: [n.pos[0], n.pos[1], n.pos[2]],
+    scl: [n.scl[0], n.scl[1], n.scl[2]],
+    active: n.active,
+    roles: [...(roles.get(index) ?? [])],
+  }))
+}
+
+/** 每个蒙皮网格的骨骼摘要：骨骼数、根骨骼、顶点数 */
+function summarizeSkins(model: BuiltModel['model']): ModelSkinInfo[] {
+  const out: ModelSkinInfo[] = []
+  model.meshes.forEach((mesh, index) => {
+    if (!mesh.skin) return
+    out.push({
+      mesh: index,
+      meshName: mesh.name,
+      rootBoneIndex: mesh.rootBone,
+      rootBone: mesh.rootBone >= 0 ? (model.nodes[mesh.rootBone]?.name ?? '') : '',
+      bones: mesh.skin.bones.length,
+      vertices: mesh.vertexCount,
+    })
+  })
+  return out
 }
 
 /** 一个模型的部位摘要：每个网格一项，带它的材质槽与 ShaderProperty 驱动 */

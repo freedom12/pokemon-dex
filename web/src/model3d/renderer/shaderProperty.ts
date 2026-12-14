@@ -12,12 +12,9 @@ const DISPLACE_ST = '_DisplaceMap_ST'
 const tmpMat = new THREE.Matrix4()
 
 /**
- * Evaluates one ShaderProperty against the current pose and writes the result into the property block,
- * arm for arm as MitakePrefabEntity.ShaderProperty.Apply does each frame.
- *
- * The formulas are the game's, in Unity space: `p` is textureTransform.localPosition, `s` its uvScale
- * and `o` overrideTextureTransform.localPosition. Node positions are stored in three space (the decoder
- * mirrors them, see `builder/space.ts`), so they are converted back once on the way in.
+ * 逐帧算一个 ShaderProperty 并写进 property block，和 MitakePrefabEntity.ShaderProperty.Apply 一样。公式是游戏的，
+ * 在 Unity 空间里算：节点位置存的是 three 空间，所以进来时先转回 Unity 空间（唯一需要反解空间的地方）。
+ * 见 docs/renderer.md#shader-property。
  */
 export function applyShaderProperty(
   d: ShaderPropertyDriver,

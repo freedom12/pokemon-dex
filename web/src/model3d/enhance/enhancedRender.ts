@@ -1,34 +1,8 @@
 // ─── 增强渲染：自阴影、物理高光、镜面环境反射、地面阴影、环境光遮蔽 ──────────────
 //
-// `ModelViewerEngine` 的渲染扩展（types.ts 的 `ViewerExtension`）。引擎每帧在正式绘制之前把 renderer、
-// scene、camera、模型根节点、默认动作全程的包围盒、落地点和光照方向交给这里；其余都在本模块内完成，
-// 原版渲染路径的代码和运行时状态都不改。
-//
-// 做法：
-//   - 增强材质是原材质的克隆，着色器换成 enhancedShader.ts 的补丁输出（onBeforeCompile）。切到“增强”只是
-//     把每个网格的 material 换成克隆，切回就换回原材质；原材质对象、原着色器源码、three 里已有的程序都
-//     原样保留。
-//   - 阴影贴图是一张独立的渲染目标：用查看器自己的顶点着色器（蒙皮、顶点位移都与原版一致）把模型画一遍
-//     深度，画进本模块自己的场景和相机。范围是模型在默认动作全程的包围球（随模型根节点旋转）。它的深度
-//     贴图是阴影贴图，颜色贴图存同一深度的 8 位副本：软阴影滤波（passShaders.ts 的 SOFT_SHADOW，模型的受光面
-//     和地面共用）读它得出遮挡物离被遮的点多远。
-//   - 所有增强材质共用同一批 uEnh* uniform 对象，每帧只更新一次；替身网格（投影用的深度、遮蔽用的深度和
-//     法线）直接复用增强材质的 uniforms，所以查看器每帧的上传（mesh.onBeforeRender）同时喂给它们。
-//   - 接地平面是扩展放进引擎 scene 的唯一一个对象：一块乘法混合的平面，放在模型的落地点，只在阴影落到的
-//     地方压暗背景（着色器见 passShaders.ts）。
-//   - 环境光遮蔽：先用主相机把模型再画一遍深度和法线，按地平线算出这一帧的遮蔽，再和之前各帧在同一表面
-//     位置上的累积结果合起来（静止几帧后没有噪声），最后按画布分辨率滤波，贴图由模型着色器的补丁乘进
-//     着色结果。着色器见 passShaders.ts。
-//
-// 覆盖范围（2026-12-09 扫描，全目录 3129 个模型共用到 31 个着色器变体）：补丁挂进了全部 23 个带卡通光照
-// 的变体——MT/Standard1st、MT/Standard2nd、MT/StandardGen9、MT/Displacement（2 个受光变体）、
-// MT/GroundEffect1st、MT/Bump。火焰 / 烟雾遮罩（MT/Fire*、MT/SmokeMask）和 MT/Displacement 的两个不受光
-// 变体没有可挂的光照项，保持原材质，既不接收也不投射。
-//
-// 与游戏的差别（读自着色器包）：游戏里只有 MT/Standard1st、MT/Bump、MT/Displacement 带 ShadowCaster 通道，
-// MT/StandardGen9、MT/Standard2nd、MT/GroundEffect1st 只接收、不投射（也没有 Fallback）。这里所有不透明的
-// 受光材质都投射。游戏的高光保留不变，叠加上去的物理高光是同色的（见 enhancedShader.ts）。地面、镜面环境
-// 反射和遮蔽在游戏的着色器里都没有对应物，都是查看器自己加的。
+// ModelViewerEngine 的渲染扩展：增强材质是原材质的克隆（补丁来自 enhancedShader），阴影贴图、地面、遮蔽各是
+// 一条独立通道，原版渲染路径的代码和运行时状态都不改。覆盖范围、与游戏的差别、各个数值的来历见
+// docs/renderer.md#enhanced-render。
 
 import * as THREE from 'three'
 import type { MaterialUserData } from '../renderer/materialFactory'
@@ -64,14 +38,9 @@ const ENV_GROUND = /* @__PURE__ */ new THREE.Color(0.05, 0.06, 0.09)
  */
 const DEFAULT_SHADE_RATIO = 0.63
 /**
- * The neighbourhood that occludes a point, as a share of the model's girth (`measureGirth`): the square root of
- * the product of the two shortest sides of the extent of its parts, in world units. Sized from the model and not
- * from the frame, so that it keeps its scale on the model in a close-up instead of growing with the view; from
- * the model as it was modelled, so that it does not grow with a clip; and from the two shortest sides and not
- * the extent's diagonal, so that a long model such as Onix is not occluded over the width of its tail. 0.09 is
- * about a tenth of a model's height on Charizard: the shadow of an arm lying on its belly reaches about a third
- * of the way round the arm. 0.07 read as hardly there in the side-by-side views of 2026-12-10, 0.10 as a shade
- * broader than the first version, which the user found too wide.
+ * 遮蔽邻域的半径，按模型的"围度"取比例（见 `measureGirth`）：按模型而不按画面取、按建模时的模型取，像大岩蛇
+ * 这种长条模型才不会按尾巴的宽度被遮挡。0.09 在喷火龙身上约等于身高的十分之一；0.07 / 0.10 的实测对比见
+ * docs/renderer.md#enhanced-render。
  */
 const OCCLUSION_RADIUS = 0.09
 /**
@@ -608,15 +577,10 @@ export class EnhancedRender implements ViewerExtension {
   // ─── ambient occlusion ──────────────────────────────────────────────────────
 
   /**
-   * Draws the occlusion of the model as the main camera sees it into `uEnhAoMap`:
-   *   1. the model's depth and normals (`drawSurfaces`)
-   *   2. the occlusion of this frame (`drawOcclusionPass`), at `OCCLUSION_SCALE` of the canvas's resolution
-   *   3. averaged with the frames before, each at the surface position it was written for (`accumulateOcclusion`)
-   *   4. filtered to the canvas's resolution, into the map the model reads (`filterOcclusion`)
-   * A frame with nothing to average with — the first of a model, the first after the occlusion was off or the
-   * canvas changed size — looks along every direction at once instead; it is also the only frame of a page that
-   * renders on demand.
-   */
+     * 把主相机看到的遮蔽画进 `uEnhAoMap`：深度与法线 → 本帧遮蔽（半分辨率）→ 与之前帧按表面位置累积 →
+     * 滤波到画布分辨率。没有可平均的历史时（模型第一帧、刚打开遮蔽、画布改尺寸）一次用满所有方向。
+     * 见 docs/renderer.md#pass-shaders。
+     */
   private drawOcclusion(frame: ViewerFrameContext): void {
     const { renderer, camera, root } = frame
     camera.updateMatrixWorld()
