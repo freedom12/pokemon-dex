@@ -53,6 +53,8 @@ export interface Pokemon {
   modelShinyFemale: string
   modelView: PokemonModelView | null
   modelViewFemale: PokemonModelView | null
+  /** 叫声资源（相对站点 BASE_URL 的公开路径），来自 Master Data 的 voice；没有资源时为空字符串 */
+  cry: string
 }
 
 /** 3D 模型的默认相机参数（pokemonModel.json 的行）；没有主数据行的条目（超极巨化）为 null */

@@ -79,7 +79,15 @@
 
         <!-- 基本信息 -->
         <div class="detail-info-block">
-          <div class="info-row"><span class="info-label">分类</span><span>{{ pokemon.category || '—' }}</span></div>
+          <div class="info-row-pair">
+            <span class="info-label">分类</span>
+            <span class="category-text">{{ pokemon.category || '—' }}</span>
+            <span class="info-label">叫声</span>
+            <span class="cry-val">
+              <CryButton v-if="pokemon.cry" :src="pokemon.cry" :name="pokemon.name" />
+              <template v-else>—</template>
+            </span>
+          </div>
           <div class="info-row-pair">
             <span class="info-label">身高</span><span class="info-val">{{ pokemon.height || '—' }}</span>
             <span class="info-label">体重</span><span class="info-val">{{ pokemon.weight || '—' }}</span>
@@ -208,6 +216,7 @@ import StatIcon from '../components/StatIcon.vue'
 import ColorBadge from '../components/ColorBadge.vue'
 import LearnsetSection from '../components/LearnsetSection.vue'
 import PokemonDetailNav from '../components/PokemonDetailNav.vue'
+import CryButton from '../components/CryButton.vue'
 import PokemonLookup from '../components/PokemonLookup.vue'
 import PtcgRelatedCardsSection from '../components/PtcgRelatedCardsSection.vue'
 import CollapseSection from '../components/CollapseSection.vue'
@@ -476,6 +485,16 @@ watch(() => route.params.id, loadData)
 </script>
 
 <style scoped>
+.category-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cry-val {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 26px;
+}
 .media-switch-bar {
   display: flex;
   align-items: center;

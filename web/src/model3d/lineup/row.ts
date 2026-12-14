@@ -34,9 +34,12 @@ export interface LineupEntry {
   name: string
   /** 图鉴里的身高，原样带出来显示 */
   height: string
-  /** 形态名；这一行是不是雌性的那一个。写在名牌上 */
+  /** 形态名；写在名牌上 */
   form?: string
+  /** 这一行是单独排出来的雌性那一个：用独立雌性模型，名牌上标 ♀ */
   female?: boolean
+  /** 这一行是有独立雌性模型的那一只的雄性（默认）模型：名牌上标 ♂ */
+  male?: boolean
   /**
    * 超极巨化的那一些。它们的模型在数据里只有真实大小的十分之一左右，摆出来之前统一放大（见 GIGANTAMAX_SCALE）；
    * 图鉴身高里带着姿态上的出入，不拿它反推
@@ -148,6 +151,11 @@ export class Row {
 
   at(index: number): Stop | undefined {
     return this.stops[index]
+  }
+
+  /** Stop 在队伍里的序号；不是队伍里的给 -1 */
+  indexOf(stop: Stop): number {
+    return this.stops.indexOf(stop)
   }
 
   /** 最后一只没失败的在队伍里的序号 */

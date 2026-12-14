@@ -36,8 +36,13 @@
             >
               <span class="size-hit-dex">{{ dexLabel(rows[hit].p) }}</span>
               <span class="size-hit-name">
-                {{ rows[hit].p.name }}<span v-if="rows[hit].p.form" class="size-hit-form">{{ rows[hit].p.form }}</span>
-                <span v-if="rows[hit].female" class="size-hit-female">♀</span>
+                {{ hitLabels[i].name
+                }}<span
+                  v-if="hitLabels[i].gender"
+                  class="size-hit-gender"
+                  :class="hitLabels[i].gender === '♀' ? 'size-hit-female' : 'size-hit-male'"
+                  >{{ hitLabels[i].gender }}</span
+                ><span v-if="hitLabels[i].form" class="size-hit-form">{{ hitLabels[i].form }}</span>
               </span>
               <span class="size-hit-model">{{ rows[hit].female ? rows[hit].p.modelFemale : rows[hit].p.model }}</span>
             </li>
@@ -58,6 +63,7 @@
           :manual="EXPORT"
           :enhanced="enhanced"
           @progress="onProgress"
+          @roar="onRoar"
         />
       </div>
 
@@ -98,6 +104,16 @@
         <button
           type="button"
           class="size-btn size-enhanced"
+          :class="{ active: soundOn }"
+          :aria-pressed="soundOn"
+          :title="soundOn ? '动画播放时播放叫声：开' : '动画播放时播放叫声：关'"
+          @click="toggleSound"
+        >
+          叫声
+        </button>
+        <button
+          type="button"
+          class="size-btn size-enhanced"
           :class="{ active: enhanced }"
           :title="enhanced ? '增强渲染：开（阴影、高光、环境反射、遮蔽）' : '增强渲染：关'"
           @click="toggleEnhanced"
@@ -114,7 +130,7 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { getModelBounds, getPokemon } from '../data'
 import { decodeBounds, type LineupEntry, type LineupProgress } from '../model3d'
-import { FEMALE_FORM } from '../model3d/lineup/floorLabel'
+import { labelText } from '../model3d/lineup/floorLabel'
 import type { Pokemon } from '../types'
 
 /**
@@ -134,10 +150,11 @@ const NO_OWN_MODEL = new Set(['DI0890001'])
 /** 下拉里最多列这么多条，要后面的就输入得更具体 */
 const MAX_HITS = 100
 
-/** 队伍里的一行：图鉴里的一只，或者它的雌性 */
+/** 队伍里的一行：图鉴里的一只，或者它的雌性；有独立雌性模型时，默认行同时是雄性那一行 */
 interface Row {
   p: Pokemon
   female: boolean
+  male: boolean
 }
 
 const loaded = ref(false)
@@ -153,6 +170,8 @@ const dismissed = ref(false)
 const active = ref(0)
 const hitsRef = ref<HTMLElement | null>(null)
 const playing = ref(true)
+/** 动画的吼叫动作播放时同步放叫声；默认关，不记忆到下次打开 */
+const soundOn = ref(false)
 const speed = ref(1)
 /** 增强渲染：阴影、高光、环境反射、遮蔽。开着时顺手量一下帧率，看能否跑得动 */
 const enhanced = ref(new URLSearchParams(location.search).has('enhanced'))
@@ -192,6 +211,8 @@ const hits = computed(() => {
   return found.slice(0, MAX_HITS)
 })
 const showHits = computed(() => searching.value && !dismissed.value && hits.value.length > 0)
+/** 候选那一行的名牌文字：名字、♂/♀、形态名都照地上名牌的写法 */
+const hitLabels = computed(() => hits.value.map((index) => labelText(entries.value[index])))
 
 function onQuery() {
   dismissed.value = false
@@ -232,6 +253,33 @@ function onProgress(next: LineupProgress) {
 
 function toggleEnhanced() {
   enhanced.value = !enhanced.value
+}
+
+/** 正在播放的叫声：同一时间只放一只，新的吼叫会打断旧的 */
+let cryAudio: HTMLAudioElement | null = null
+
+/** 宝可梦开始播吼叫动作（跳到它、上一只 / 下一只到位、检阅经过）时放它的叫声 */
+function onRoar(index: number) {
+  if (!soundOn.value || EXPORT) return
+  const src = rows.value[index]?.p.cry
+  if (!src) return
+  const audio = (cryAudio ??= new Audio())
+  audio.src = src
+  audio.currentTime = 0
+  void audio.play().catch(() => {
+    // 自动播放被浏览器拦住或音频加载失败时只是不出声，不打断动画
+  })
+}
+
+function stopCry() {
+  if (!cryAudio) return
+  cryAudio.pause()
+  cryAudio.currentTime = 0
+}
+
+function toggleSound() {
+  soundOn.value = !soundOn.value
+  if (!soundOn.value) stopCry()
 }
 
 /**
@@ -291,7 +339,7 @@ function onScrubEnd(e: Event) {
 
 function onKey(e: KeyboardEvent) {
   const target = e.target as HTMLElement | null
-  if (target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName)) return
+  if (target && ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(target.tagName)) return
   if (e.key === ' ') {
     e.preventDefault()
     togglePlay()
@@ -320,12 +368,13 @@ onMounted(async () => {
         (a, b) =>
           Number(a.isDMax) - Number(b.isDMax) || a.dexNum - b.dexNum || a.formNo - b.formNo || a.id.localeCompare(b.id),
       )
-      .flatMap((p) => [
-        { p, female: false },
-        ...(p.dexNum > FEMALE_AFTER && p.modelFemale ? [{ p, female: true }] : []),
-      ])
+      .flatMap((p) => {
+        // 图鉴号在这之后有独立雌性模型的，雌性也排进队伍；有雌性行时默认这一行就是雄性
+        const paired = p.dexNum > FEMALE_AFTER && !!p.modelFemale
+        return [{ p, female: false, male: paired }, ...(paired ? [{ p, female: true, male: false }] : [])]
+      })
     // 同一形态的 k 条目共用一个模型，只差模型的可见组（霜奶仙的糖饰）：kN 对应第 N 组
-    entries.value = rows.value.map(({ p, female }) => {
+    entries.value = rows.value.map(({ p, female, male }) => {
       const k = /k(\d+)$/.exec(p.id)
       const model = female ? p.modelFemale : p.model
       return {
@@ -334,6 +383,7 @@ onMounted(async () => {
         height: p.height,
         form: p.form,
         female,
+        male,
         model,
         group: k ? Number(k[1]) : 0,
         // 超极巨化的模型在数据里只有真实大小的一成左右，队伍里统一放大十倍；别的本来就是真实大小
@@ -377,8 +427,9 @@ function installExport(): void {
       const times = lineupRef.value?.centreTimes() ?? []
       return rows.value.map((row, i) => {
         const entry = entries.value[i]
-        // 名牌上写的就是这个：名字，后面跟形态名 / 「雌性的样子」
-        const shape = [(entry.form ?? '').trim(), entry.female ? FEMALE_FORM : ''].filter(Boolean).join(' ')
+        // 名牌上写的就是这个：名字（带 ♂/♀），后面跟形态名
+        const text = labelText(entry)
+        const label = [text.name, text.gender, text.form].filter(Boolean).join(' ')
         return {
           index: i,
           id: entry.id,
@@ -387,7 +438,7 @@ function installExport(): void {
           female: !!entry.female,
           gigantamax: !!row.p.isDMax,
           height: row.p.height,
-          label: shape ? `${entry.name} ${shape}` : entry.name,
+          label,
           seconds: times[i] ?? null,
         }
       })
@@ -397,6 +448,12 @@ function installExport(): void {
 
 onBeforeUnmount(() => {
   counting = false
+  stopCry()
+  if (cryAudio) {
+    cryAudio.removeAttribute('src')
+    cryAudio.load()
+    cryAudio = null
+  }
   window.removeEventListener('keydown', onKey)
   // 导出模式改的是整个 document 的样式：走之前还回去，不然跳页之后导航栏还藏着一路
   document.body.classList.remove('export-size')
@@ -477,10 +534,17 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
-.size-hit-female {
+.size-hit-gender {
   margin-left: 4px;
-  color: var(--accent-purple);
   font-weight: 700;
+}
+
+.size-hit-male {
+  color: #5b9bd5;
+}
+
+.size-hit-female {
+  color: var(--accent-purple);
 }
 
 .size-hit-model {

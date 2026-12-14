@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "data": "tsx scripts/build-data.ts",
+    "export-cries": "py -3.14 scripts/export-cries.py",
     "fetch-moves": "tsx scripts/fetch-moves.ts",
     "fetch-items": "tsx scripts/fetch-items.ts",
     "fetch-pokemons": "tsx scripts/fetch-pokemons.ts",

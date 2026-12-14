@@ -32,6 +32,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   /** 镜头正对着哪一只、是不是到了队尾：每次变了报一次 */
   progress: [progress: LineupProgress]
+  /** 宝可梦开始播吼叫动作的序号：用来同步播放它的叫声 */
+  roar: [index: number]
 }>()
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
@@ -54,6 +56,7 @@ onMounted(() => {
   scene.setPlaying(props.playing)
   scene.setSpeed(props.speed)
   scene.onProgress((progress) => emit('progress', progress))
+  scene.onRoar((index) => emit('roar', index))
   scene.setEntries(props.entries)
 })
 

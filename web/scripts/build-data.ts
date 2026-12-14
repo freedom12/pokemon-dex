@@ -173,6 +173,17 @@ const formRaw = loadJson('pokemonForm.json')
 const pokemonImageRaw = loadJson('pokemonImage.json')
 const pokemonModelRaw = loadJson('pokemonModel.json')
 
+// 叫声：Master Data dictionary.json 的 voice 就是原游戏 AudioClip 名，对应 public/audio/cries/
+// 下由 scripts/export-cries.py 导出的 MP3（文件名 = Clip 名小写）。voiceFemale 与 voice 相同
+// （仅 DI0901001 有一处指向不存在文件的笔误），没有独立的雌性叫声，因此不单独映射。
+const CRY_DIR = resolve(__dirname, '..', 'public', 'audio', 'cries')
+function cryPath(clip?: string): string {
+  if (!clip) return ''
+  const file = `${clip.toLowerCase()}.mp3`
+  return existsSync(resolve(CRY_DIR, file)) ? `audio/cries/${file}` : ''
+}
+let missingCryCount = 0
+
 // 构建图片 ID → icon URL & 模型 ID 映射
 const IMG_BASE = 'https://resource.pokemon-home.com/battledata/img/pokei128/'
 const ZUKAN_IMG_PREFIX = 'https://zukan.pokemon.co.jp/zukan-api/up/images/index/'
@@ -412,6 +423,9 @@ const pokemonStatic = dictRaw
       colId: d.mdColor || '',
       colh: colorHexMap[d.mdColor] || '',
     }
+    const cry = cryPath(d.voice)
+    if (cry) entry.cry = cry
+    else missingCryCount++
     if (stats)
       entry.st = [stats.hp, stats.atk, stats.def, stats.spatk, stats.spdef, stats.agi]
     if (evoChain.length > 0) entry.evo = evoChain.map(e => [e.dexNum, e.formNo])
@@ -468,6 +482,10 @@ const pokemonStatic = dictRaw
     return entry
   })
 
+
+if (missingCryCount > 0) {
+  console.warn(`⚠ ${missingCryCount} 个宝可梦条目缺少叫声文件，请确认已运行 pnpm export-cries（输出到 public/audio/cries）`)
+}
 
 // ── 为每种语言生成数据 ──
 for (const [langId, langName, folder, suffix] of LANGS) {

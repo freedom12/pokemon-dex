@@ -1,8 +1,9 @@
 // ─── 地上的名牌：每只宝可梦脚前的地上写着它的名字和身高 ────────────────────────
 //
-// 画面中心进到哪一只的包围盒，它前面的地上就显出它的名牌，之后跟着它一起走、一起出画。同一家族的几只挨着
-// 排，第二只起不写名字，顶上只写形态名 —— 照形态名自己的字和颜色（小一号、浅一点），不顶成名字的大字。
-// 雌性的那几只把「雌性的样子」写成形态名。超极巨化的排在队尾，离家族远，照旧写全名。
+// 画面中心进到哪一只的包围盒，它前面的地上就显出它的名牌，之后跟着它一起走、一起出画。每只都写名字；
+// 只要它有形态名，名字和形态名就分两行写：名字在上（大字），形态名另起一行（小一号、浅一点）。
+// 性别符号只跟“真的另外建了模型”的雌性走：有独立雌性模型的默认行标 ♂、单排的雌性行标 ♀，不写成「雌性的样子」。
+// 图鉴里自带的形态名（包括超能妙喵的「雄性的样子」「雌性的样子」）照常显示；只靠形态名区分性别的，不再另外标符号。
 //
 // 镜头贴着地面看过去，平铺在地上的字会被压扁。所以字照常画在画布上，地上的面片顺着离镜头远近的方向拉长
 // （见 place），画面里的字才是方的。字的大小、离模型多远都按画面高度算，退远了它在画面里还是那么大。
@@ -35,38 +36,30 @@ const SUPERSAMPLE = 3
 const FONT = '"PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans SC", sans-serif'
 const INK = '#1f2733'
 const INK_SOFT = '#46525f'
-/** 雌性那一行的形态名：它们自己没有形态名，模型和雄性不一样的就是雌性的样子 */
-export const FEMALE_FORM = '雌性的样子'
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
 
-/** 条目 id 的头六个字是图鉴号：同一家族的形态、雌性、超极巨化都一样 */
-const family = (entry: LineupEntry): string => entry.id.slice(0, 6)
-
-/** 是不是同一家族里挨着排的后面几只；超极巨化的不算，它们排在队尾 */
-const kin = (before: Stop | undefined, entry: LineupEntry): boolean =>
-  !!before && !before.failed && !before.entry.gigantamax && !entry.gigantamax && family(before.entry) === family(entry)
-
-/** 名牌上写什么，和顶上那一行是不是形态名 */
-export interface LabelText {
-  /** 顶上那一行 */
-  head: string
-  /** 跟在名字后面的形态名；名字省掉的时候为空 */
+/** 名牌上写什么 */
+interface LabelText {
+  /** 宝可梦名字：每只都写，不省略 */
+  name: string
+  /** 跟在名字后面的性别符号；只有队伍里确有独立雌性模型的成对行才标 */
+  gender: '♂' | '♀' | ''
+  /** 形态名：图鉴里写什么就照写（「雄性的样子」「雌性的样子」也是形态名） */
   form: string
-  /** 顶上那一行写的是形态名：小一号、颜色浅一点 */
-  small: boolean
 }
 
 /**
- * 名牌的文字：第一只写名字，后面同家族的省掉名字、顶上只写形态名（照形态名那副字，别顶成名字的大字）。
- * 雌性的那几只写「雌性的样子」；形态名也没有的（同一只的重复行）退回写名字
+ * 名牌的文字：每只都写名字，只有真另建了雌性模型的成对行才在名字后面标 ♂/♀。只要有形态名，名字和形态名就
+ * 分两行，不管是同一家族的第几只；图鉴里自带的形态名照常显示；形态名也没有的（同一只的重复行）只写名字
  */
-export function labelText(entry: LineupEntry, before: Stop | undefined): LabelText {
-  const close = kin(before, entry)
-  const shape = [(entry.form ?? '').trim(), entry.female ? FEMALE_FORM : ''].filter(Boolean).join(' ')
-  // 同家族的后面几只：名字省掉，顶上就写这一行
-  const sole = close ? shape : ''
-  return { head: sole || entry.name, form: close ? '' : shape, small: !!sole }
+export function labelText(entry: LineupEntry): LabelText {
+  return {
+    name: entry.name,
+    // 只有独立雌性模型的两行（默认的雄性行和单排的雌性行）标符号；靠形态名区分性别的不标
+    gender: entry.female ? '♀' : entry.male ? '♂' : '',
+    form: (entry.form ?? '').trim(),
+  }
 }
 
 /** 一块平铺在地上的矩形面片，上面是画着字的画布 */
@@ -128,7 +121,7 @@ export class FloorLabel {
       if (!plate) {
         plate = this.take()
         this.plates.set(stop, plate)
-        this.draw(plate, stop, row.at(i - 1), view, camera)
+        this.draw(plate, stop, view, camera)
       }
       plate.opacity = clamp(plate.opacity + dt / FADE_IN, 0, 1)
       plate.mesh.visible = this.place(plate, stop, view, row.shift, camera, this.breadth(row, i))
@@ -218,13 +211,7 @@ export class FloorLabel {
     return true
   }
 
-  private draw(
-    plate: Plate,
-    stop: Stop,
-    before: Stop | undefined,
-    view: number,
-    camera: THREE.PerspectiveCamera,
-  ): void {
+  private draw(plate: Plate, stop: Stop, view: number, camera: THREE.PerspectiveCamera): void {
     const { entry } = stop
     // 显卡上给画布开的地方是照头一回的尺寸开的，所以每次都换一块新画布
     const canvas = document.createElement('canvas')
@@ -237,44 +224,45 @@ export class FloorLabel {
     const form = FORM * name
     const height = HEIGHT * name
     const font = (px: number, weight: number): string => `${weight} ${px}px ${FONT}`
-    const { head, form: tail, small } = labelText(entry, before)
-    // 顶上是形态名的时候小一号、浅一点：字、行高都跟着它
-    const headSize = small ? form : name
-    const headLine = headSize * LEADING
-    const headFont = font(headSize, small ? 600 : 700)
+    const { name: who, gender, form: tail } = labelText(entry)
+    // 名字那一行：宝可梦名字，后面跟 ♂/♀（有的话）
+    const title = gender ? `${who} ${gender}` : who
+    const nameFont = font(name, 700)
     const formFont = font(form, 600)
     const heightFont = font(height, 400)
-    ctx.font = headFont
-    const headWidth = ctx.measureText(head).width
+    ctx.font = nameFont
+    const nameWidth = ctx.measureText(title).width
     ctx.font = formFont
-    const formWidth = tail ? name * 0.25 + ctx.measureText(tail).width : 0
+    const formWidth = ctx.measureText(tail).width
     ctx.font = heightFont
     const heightWidth = ctx.measureText(entry.height).width
     const padX = name * PAD_X
     const padY = name * PAD_Y
-    const width = Math.ceil(Math.max(headWidth + formWidth, heightWidth) + padX * 2)
-    const block = Math.ceil(headLine + height * LEADING + padY * 2)
+    const nameLine = name * LEADING
+    // 有形态名就另起一行，身高照旧在最下面
+    const formLine = tail ? form * LEADING : 0
+    const heightLine = height * LEADING
+    const rowWidth = Math.max(nameWidth, formWidth, heightWidth)
+    const width = Math.ceil(rowWidth + padX * 2)
+    const block = Math.ceil(nameLine + formLine + heightLine + padY * 2)
     plate.width = (width * metre) / view
     plate.height = (block * metre) / view
     canvas.width = width
     canvas.height = block
 
     ctx.textBaseline = 'middle'
-    const top = padY + headLine / 2
-    const bottom = padY + headLine + (height * LEADING) / 2
-    ctx.textAlign = 'left'
-    ctx.fillStyle = small ? INK_SOFT : INK
-    ctx.font = headFont
-    ctx.fillText(head, (width - headWidth - formWidth) / 2, top)
+    ctx.textAlign = 'center'
+    ctx.fillStyle = INK
+    ctx.font = nameFont
+    ctx.fillText(title, width / 2, padY + nameLine / 2)
     if (tail) {
       ctx.fillStyle = INK_SOFT
       ctx.font = formFont
-      ctx.fillText(tail, (width - headWidth - formWidth) / 2 + headWidth + name * 0.25, top)
+      ctx.fillText(tail, width / 2, padY + nameLine + formLine / 2)
     }
-    ctx.textAlign = 'center'
     ctx.fillStyle = INK_SOFT
     ctx.font = heightFont
-    ctx.fillText(entry.height, width / 2, bottom)
+    ctx.fillText(entry.height, width / 2, padY + nameLine + formLine + heightLine / 2)
     const texture = new THREE.CanvasTexture(canvas)
     texture.anisotropy = this.anisotropy
     const { material } = plate.mesh

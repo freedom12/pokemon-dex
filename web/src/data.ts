@@ -95,6 +95,7 @@ export const getPokemon = async (lang?: string): Promise<Pokemon[]> => {
       vcf?: number
       vaf?: number[]
       sf?: number
+      cry?: string
     }>
   >('pokemon')
   const typeMap = Object.fromEntries((await getTypes(language)).map((t) => [t.id, t]))
@@ -157,6 +158,7 @@ export const getPokemon = async (lang?: string): Promise<Pokemon[]> => {
       modelView: toModelView(rootEntry),
       // the female row's scale is only stored when it differs from the male one's
       modelViewFemale: toModelView({ vc: rootEntry.vcf, va: rootEntry.vaf, s: rootEntry.sf ?? rootEntry.s }),
+      cry: rootEntry.cry ? import.meta.env.BASE_URL + rootEntry.cry : '',
     }]
   })
   cache[key] = data

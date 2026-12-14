@@ -75,6 +75,8 @@ export class LineupScene {
   private readonly row: Row
   private readonly floorLabel: FloorLabel
   private readonly progressListeners = new Set<(progress: LineupProgress) => void>()
+  /** 宝可梦开始播吼叫动作的监听：页面据此同步播放叫声 */
+  private readonly roarListeners = new Set<(index: number) => void>()
   private lastProgress: LineupProgress | null = null
   private disposed = false
 
@@ -117,6 +119,11 @@ export class LineupScene {
       onChange: () => {
         this.dirty = true
       },
+    })
+    this.roars.onStart((stop) => {
+      const index = this.row.indexOf(stop)
+      if (index < 0) return
+      for (const fn of this.roarListeners) fn(index)
     })
     // 透明排序每帧按"场上挂着的模型"算距离：
     // Unity-style transparent draw sorting over every model of the row
@@ -264,6 +271,14 @@ export class LineupScene {
     }
   }
 
+  /** 宝可梦开始播吼叫动作时回调，参数是它在队伍里的序号；返回取消监听 */
+  onRoar(fn: (index: number) => void): () => void {
+    this.roarListeners.add(fn)
+    return () => {
+      this.roarListeners.delete(fn)
+    }
+  }
+
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
@@ -271,6 +286,7 @@ export class LineupScene {
     this.row.dispose()
     this.floorLabel.dispose()
     this.progressListeners.clear()
+    this.roarListeners.clear()
     this.room.dispose()
     // 渲染器、环境、循环和尺寸监听都归 surface
     this.surface.dispose()
