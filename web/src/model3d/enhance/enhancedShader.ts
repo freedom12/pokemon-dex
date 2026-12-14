@@ -24,8 +24,9 @@ import { SOFT_SHADOW } from './passShaders'
 
 export interface EnhancedShaders {
   /**
-   * the surface: the game's shading plus the shadow term, the physically based highlight, the rim and the
-   * ambient occlusion; the same stage draws the depth and the normal of the occlusion's pre-pass
+   * the surface: the game's shading plus the shadow term, the physically based highlight, the environment
+   * reflection and the ambient occlusion; the same stage draws the depth and the normal of the occlusion's
+   * pre-pass
    */
   vs: string
   fs: string
@@ -53,8 +54,14 @@ export const ENH_UNIFORMS = {
   normalBias: 'uEnhNormalBias',
   specular: 'uEnhSpecular',
   specularScale: 'uEnhSpecScale',
-  /** strength of the environment's reflection on the rim */
-  rim: 'uEnhRim',
+  /** strength of the environment's reflection on the surface, the viewer's 0–1 slider */
+  envReflection: 'uEnhEnvReflection',
+  /** strength of the environment's diffuse light on the surface, the viewer's 0–1 slider */
+  envDiffuse: 'uEnhEnvDiffuse',
+  /** 1 when the material binds a real sphere map (`_SphereMapTex`), 0 for the slot's 1×1 default */
+  hasSphereMap: 'uEnhHasSphereMap',
+  /** world → view: the frame the sphere map's matcap lookup is made in */
+  view: 'uEnhView',
   /** the environment, which has no map: what a direction above the horizon reflects, and what one below it */
   envSky: 'uEnhEnvSky',
   envGround: 'uEnhEnvGround',
@@ -98,11 +105,18 @@ const WORLD_NORMAL = `vec3(
 const VAR = String.raw`[A-Za-z_]\w*(?:\.\w+)?`
 
 /**
+ * A whole-vector sample of the colour map, `u_xlat4 = texture(_Col0Tex, uv);`: the albedo the environment's
+ * diffuse light is tinted by. Component samples (`... = texture(...).w`, for an alpha test) are skipped, and the
+ * albedo stays the neutral 1 where the stage samples the colour map in a form this does not match.
+ */
+const ALBEDO_SAMPLE = new RegExp(String.raw`^([ \t]*)([A-Za-z_]\w*) = texture\(_Col0Tex, ${VAR}\);\n`, 'gm')
+
+/**
  * What the enhancement adds to the stage's colour, in front of the sRGB encoding: the occlusion darkens the
- * shaded colour, the highlight is scaled by that colour, and the rim is added on top of it
+ * shaded colour, the highlight is scaled by that colour, and the environment reflection is added on top
  */
 const OUTPUT_ADD =
-  'SV_Target0.rgb *= _enhAO; SV_Target0.rgb += _enhSpec * uEnhSpecular * uEnhSpecScale * SV_Target0.rgb + _enhRim; '
+  'SV_Target0.rgb *= _enhAO; SV_Target0.rgb += _enhSpec * uEnhSpecular * uEnhSpecScale * SV_Target0.rgb + _enhEnvSpec + _enhAmbient; '
 
 /**
  * Vertex stage: in front of main's last return. The surface passes on the world position the stage shades with,
@@ -204,6 +218,9 @@ function findToonLight(fs: string): { toon: ToonLight; match: RegExpExecArray } 
 const hasUniform = (fs: string, glslType: 'float' | 'int' | 'vec3' | 'vec4', name: string): boolean =>
   new RegExp(String.raw`uniform\s+(?:(?:lowp|mediump|highp)\s+)?${glslType} ${name};`).test(fs)
 
+const hasSampler = (fs: string, name: string): boolean =>
+  new RegExp(String.raw`uniform\s+(?:(?:lowp|mediump|highp)\s+)?sampler2D\s+${name}\s*;`).test(fs)
+
 /**
  * The shadow term of the game's own shader. Its `DIRECTIONAL SHADOWS_SCREEN` variants scale the toon factor by
  * `max((atten - 1) * saturate(N.L) + 1, 0)` with `atten = raw * (1 - _LightShadowData.x) + _LightShadowData.x`
@@ -259,18 +276,35 @@ const SPECULAR_LINES = [
 ]
 
 /**
- * The environment's reflection on a dielectric: the rim. The assets carry no metalness, but a rim does not need
- * it. A non-metal's reflectance is the Fresnel term alone (F0 = 0.04); metalness would only tint the reflection
- * with the base colour. There is no environment map either, so the environment is a sky: bright above the
- * horizon, dark below it, blended along the reflected direction. F0 is left out of the term (`(F - F0) /
- * (1 - F0)` is `(1 - N.V)^5`), so a surface facing the camera gains nothing and only the rim does. Like the
- * highlight it is masked where the material's emission mask turns the game's highlight off.
+ * 镜面环境反射：材质自带球面环境图时按原版的方式取——视空间法线的 matcap 查找 `N_view * 0.5 + 0.5`
+ * （`_SphereMapTex`，原版 GLSL 里是 `normal * unity_MatrixV 的几行 * 0.5 + 0.5`）；材质没有就退回查看器
+ * 自己的天空/地面。按 `(1 - N·V)^5` 加权（掠射角才亮），用 emi 的 G 通道遮罩（`_SphereMaskEnable` 打开时
+ * 才是原版球面反射的遮罩），模糊程度取材质高光换算出的粗糙度，选球面图的 mip；强度就是查看器的那根
+ * 滑块（0–1），不加额外的增益常数。
  */
-const RIM_LINES = [
-  '        vec3 _enhReflected = reflect(-_enhV, _enhN);',
-  `        vec3 _enhEnv = mix(${ENH_UNIFORMS.envGround}, ${ENH_UNIFORMS.envSky}, smoothstep(-0.1, 0.4, _enhReflected.y));`,
-  '        _enhRim = (pow(1.0 - clamp(dot(_enhN, _enhV), 0.0, 1.0), 5.0) * _enhEnv * _enhMask) * uEnhRim;',
-]
+function envSpecularLines(fs: string): string[] {
+  const lines = [
+    "        // dex enhanced render: the environment's reflection, from the material's own sphere map where it has one",
+    '        vec3 _enhEnvColor = mix(uEnhEnvGround, uEnhEnvSky, smoothstep(-0.1, 0.4, reflect(-_enhV, _enhN).y));',
+  ]
+  if (hasSampler(fs, '_SphereMapTex')) {
+    lines.push(
+      '        if (uEnhHasSphereMap > 0.5) {',
+      '            vec2 _enhCap = (mat3(uEnhView) * _enhN).xy * 0.5 + 0.5;',
+      '            // the raw sphere map, not the game\'s tinted layer: its colour and value switch that layer off on',
+      '            // most materials',
+      '            _enhEnvColor = textureLod(_SphereMapTex, _enhCap, clamp(_enhRough * 5.0, 0.0, 6.0)).rgb;',
+      '        }',
+    )
+  }
+  lines.push(
+    hasUniform(fs, 'int', '_SphereMaskEnable')
+      ? '        float _enhEnvMask = clamp(_enhEmiG + float(1 - _SphereMaskEnable), 0.0, 1.0);'
+      : '        float _enhEnvMask = _enhMask;',
+    '        _enhEnvSpec = _enhEnvColor * pow(1.0 - _enhNdV, 5.0) * _enhEnvMask * uEnhEnvReflection;',
+  )
+  return lines
+}
 
 /** The point's occlusion among the model's parts around it, which passShaders.ts draws into the texture */
 const OCCLUSION_LINE = `        _enhAO = mix(1.0, texture(${ENH_UNIFORMS.aoMap}, gl_FragCoord.xy * ${ENH_UNIFORMS.aoScale}).r, ${ENH_UNIFORMS.occlusion});`
@@ -298,8 +332,11 @@ function patchFragment(fs: string): string | null {
     '        float _enhNdL = clamp(dot(_enhN, _enhL), 0.0, 1.0);',
     ...shadowLines(found.toon.light),
     ...(specular ? SPECULAR_LINES : []),
-    ...(specular ? RIM_LINES : []),
+    ...(specular ? envSpecularLines(fs) : []),
     OCCLUSION_LINE,
+    "        // the environment's diffuse light: the sky above the horizon, the ground below it, tinted by the colour",
+    '        // map and occluded by the ambient occlusion; the stage\'s own shading is not touched',
+    '        _enhAmbient = mix(uEnhEnvGround, uEnhEnvSky, clamp(_enhN.y * 0.5 + 0.5, 0.0, 1.0)) * _enhAlbedo * _enhAO * uEnhEnvDiffuse;',
     '    }',
     '',
   ].join('\n')
@@ -319,6 +356,12 @@ function patchFragment(fs: string): string | null {
       `${whole}${indent}_enhEmiG = ${sampled.replace(/\.\w+$/, '')}.y;\n`,
   )
 
+  // the colour map's albedo, read where the stage samples it: the environment's diffuse light is tinted by it
+  const withAlbedo = withMask.replace(
+    ALBEDO_SAMPLE,
+    (whole: string, indent: string, sampled: string) => `${whole}${indent}_enhAlbedo = ${sampled}.rgb;\n`,
+  )
+
   const head = `uniform highp sampler2DShadow ${ENH_UNIFORMS.shadowMap};
 uniform sampler2D ${ENH_UNIFORMS.shadowDepth};
 uniform vec3 ${ENH_UNIFORMS.shadowParams};
@@ -326,7 +369,10 @@ uniform vec4 ${ENH_UNIFORMS.penumbra};
 ${SOFT_SHADOW}
 uniform float ${ENH_UNIFORMS.specular};
 uniform float ${ENH_UNIFORMS.specularScale};
-uniform float ${ENH_UNIFORMS.rim};
+uniform float ${ENH_UNIFORMS.envReflection};
+uniform float ${ENH_UNIFORMS.envDiffuse};
+uniform float ${ENH_UNIFORMS.hasSphereMap};
+uniform mat4 ${ENH_UNIFORMS.view};
 uniform vec3 ${ENH_UNIFORMS.envSky};
 uniform vec3 ${ENH_UNIFORMS.envGround};
 uniform float ${ENH_UNIFORMS.occlusion};
@@ -336,11 +382,11 @@ centroid in highp vec3 vEnhWorld;
 centroid in highp vec4 vEnhShadow;
 `
   return (
-    withMask.slice(0, main) +
+    withAlbedo.slice(0, main) +
     head +
     open +
-    '    float _enhEmiG = 0.0;\n    vec3 _enhSpec = vec3(0.0);\n    vec3 _enhRim = vec3(0.0);\n    float _enhAO = 1.0;\n' +
-    withMask.slice(main + open.length)
+    '    float _enhEmiG = 0.0;\n    vec3 _enhSpec = vec3(0.0);\n    vec3 _enhEnvSpec = vec3(0.0);\n    vec3 _enhAlbedo = vec3(1.0);\n    vec3 _enhAmbient = vec3(0.0);\n    float _enhAO = 1.0;\n' +
+    withAlbedo.slice(main + open.length)
   )
 }
 

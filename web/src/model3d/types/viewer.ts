@@ -55,10 +55,18 @@ export interface EnhancedRenderSettings {
   shadowStrength: number
   /** 高光强度 0–1：在游戏的高光之上再叠加一个同色的 GGX 高光，0 为不叠加 */
   specularStrength: number
-  /** 边缘光强度 0–1：环境在轮廓边缘上的反射，0 为不显示 */
-  rimLight: number
   /** 遮蔽强度 0–1：褶皱和部件相接处的环境光遮蔽，0 为不显示 */
   occlusion: number
+  /**
+   * 镜面环境反射强度 0–1：材质自带的球面环境图（`_SphereMapTex`）在掠射角上的反射，材质没有时用查看器
+   * 自己的天空/地面；取代了原来单独的边缘光
+   */
+  environmentReflection: number
+  /**
+   * 环境漫反射强度 0–1：半球天空/地面照到表面上的漫反射光，按材质颜色图的 albedo 着色并乘环境光遮蔽；
+   * 阴影里也能看到环境的散射光，0 为不显示
+   */
+  environmentDiffuse: number
 }
 
 /**

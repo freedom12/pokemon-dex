@@ -56,7 +56,7 @@
 
     <!-- 设置菜单：点菜单和设置按钮以外的地方会收起 -->
     <div v-if="showSettings && !loadError" ref="settingsPopRef" class="model-settings-pop model-corner">
-      <!-- 渲染：原版 = 游戏的着色器原样；增强 = 阴影（模型自阴影 + 地面阴影）+ 同色的物理高光 + 边缘光 + 遮蔽（model3d/enhance） -->
+      <!-- 渲染：原版 = 游戏的着色器原样；增强 = 阴影（模型自阴影 + 地面阴影）+ 同色的物理高光 + 环境反射 + 遮蔽（model3d/enhance） -->
       <div class="setting-group">
         <div class="setting-title">渲染</div>
         <div class="setting-seg">
@@ -102,15 +102,26 @@
             <span class="setting-val">{{ settings.enhanced.specularStrength.toFixed(2) }}</span>
           </div>
           <div class="setting-row">
-            <label>边缘光</label>
+            <label>环境反射</label>
             <input
-              v-model.number="settings.enhanced.rimLight"
+              v-model.number="settings.enhanced.environmentReflection"
               type="range"
               min="0"
               max="1"
               step="0.05"
             />
-            <span class="setting-val">{{ settings.enhanced.rimLight.toFixed(2) }}</span>
+            <span class="setting-val">{{ settings.enhanced.environmentReflection.toFixed(2) }}</span>
+          </div>
+          <div class="setting-row">
+            <label>环境漫反射</label>
+            <input
+              v-model.number="settings.enhanced.environmentDiffuse"
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+            />
+            <span class="setting-val">{{ settings.enhanced.environmentDiffuse.toFixed(2) }}</span>
           </div>
           <div class="setting-row">
             <label>遮蔽</label>
@@ -319,7 +330,7 @@ function readRenderPreference(): EnhancedRenderSettings {
     const saved = JSON.parse(localStorage.getItem(RENDER_PREFERENCE_KEY) ?? 'null')
     if (!saved || typeof saved !== 'object') return { ...defaults }
     // a strength is stored as a number from 0 to 1; anything else is the default
-    const strength = (key: 'shadowStrength' | 'rimLight' | 'occlusion') => {
+    const strength = (key: 'shadowStrength' | 'environmentReflection' | 'environmentDiffuse' | 'occlusion') => {
       const value = saved[key]
       return typeof value === 'number' && value >= 0 && value <= 1 ? value : defaults[key]
     }
@@ -334,8 +345,9 @@ function readRenderPreference(): EnhancedRenderSettings {
           : saved.pbrSpecular === false
             ? 0
             : defaults.specularStrength,
-      rimLight: strength('rimLight'),
       occlusion: strength('occlusion'),
+      environmentReflection: strength('environmentReflection'),
+      environmentDiffuse: strength('environmentDiffuse'),
     }
   } catch {
     return { ...defaults }

@@ -25,7 +25,7 @@ const props = defineProps<{
   speed: number
   /** 导出视频：不自己走 rAF，每一帧由外面调 stepFrame 推 */
   manual?: boolean
-  /** 增强渲染（阴影、高光、边缘光、遮蔽） */
+  /** 增强渲染（阴影、高光、环境反射、遮蔽） */
   enhanced?: boolean
 }>()
 

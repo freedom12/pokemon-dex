@@ -6,7 +6,7 @@ import type { BuiltModel } from '../types/model'
 import type { EnhancedRenderSettings, LightingSettings, LoadedModelInfo, ModelScaleMode, ModelViewKey, ModelViewParams, ModelViewPreset, ViewerEngineOptions, ViewerExtension, ViewerFrameContext, ViewerSettings, ViewerState, ViewerStatus, ViewAxis } from '../types/viewer'
 import { createMeshUvEdgesReader, disposeModel, type MountedModel, mountInto } from './modelRuntime'
 import { RenderSurface } from './renderSurface'
-import { ViewDirector } from './viewDirector'
+import { ViewDirector, type Framing } from './viewDirector'
 import { DEFAULT_LIGHTING, type SceneLight } from './sceneLight'
 
 /** The model on show, with what the viewer frames and draws it by */
@@ -40,6 +40,8 @@ export class ModelViewerEngine {
   private readonly viewDirection: THREE.Vector3
   private readonly controls: OrbitControls
   private readonly grid: THREE.GridHelper
+  /** 地面（网格线与地面阴影所在的那个点，世界空间）：每次取景都跟着取景走（`applyFraming`） */
+  private readonly ground = new THREE.Vector3()
   /** 相机对着模型怎么站、怎么转（取景、预置视角、平滑过渡都在它里面） */
   private readonly view: ViewDirector
   /** 由引擎持有的增强渲染：页面给设置，不碰它的生命周期 */
@@ -113,6 +115,8 @@ export class ModelViewerEngine {
       controls: this.controls,
       viewDirection: this.viewDirection,
       scaleMode: options.scaleMode ?? 'fit',
+      // 取景一算出来就摆网格线与地面：换模型/换缩放保住角度的那条路径也走这里，不会漏
+      onFraming: (framing) => this.applyFraming(framing),
       // 视角变了（到位、转开、过渡结束）：通知页面，别每帧都发
       onViewChange: () => this.emitState(),
     })
@@ -355,11 +359,20 @@ export class ModelViewerEngine {
     const f = this.view.framing()
     if (!f) return
     this.view.place(direction, f.dist, f, glide, aboveLimit)
+  }
+
+  /**
+   * 取景的结果落到场景上：网格线摆到落地点、按取景大小缩放，相机的近远平面按取景距离定。
+   * 由 `ViewDirector` 在每次算完取景时调（`onFraming`）—— 模型的落点、地面和相机的距离是同一件事，
+   * 只在一处更新，才不会出现"模型抬起来了、地面阴影还留在原处"这种半截状态。
+   */
+  private applyFraming(f: Framing): void {
     this.camera.near = f.dist / 100
     this.camera.far = f.dist * 100
     this.camera.updateProjectionMatrix()
     this.grid.scale.setScalar(f.gridScale)
     this.grid.position.copy(f.ground)
+    this.ground.copy(f.ground)
   }
 
   /**
@@ -533,7 +546,8 @@ export class ModelViewerEngine {
       frame.stageVersion = this.stageVersion
       if (this.current) {
         frame.bounds.copy(this.current.bounds)
-        frame.ground.copy(this.grid.position)
+        // 地面阴影与网格线用同一个落地点（applyFraming 每次取景都会更新它）
+        frame.ground.copy(this.ground)
       } else {
         frame.bounds.makeEmpty()
         frame.ground.set(0, 0, 0)

@@ -3,3 +3,5 @@ node_modules/
 web/scripts/cache/
 web/out/
 unpack/
+.tmp/
+.pnpm-store/

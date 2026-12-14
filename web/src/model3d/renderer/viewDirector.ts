@@ -75,6 +75,12 @@ export interface ViewDirectorOptions {
   /** 默认相机相对注视点的方向（模型空间，+Z 为正面） */
   viewDirection: THREE.Vector3
   scaleMode: ModelScaleMode
+  /**
+   * 取景算出来了（`framing()` 的每一次调用）：宿主据此摆网格线、地面阴影和相机的近远平面。
+   * 取景会改模型根的高度（原游戏把超级耿鬼抬离地面），所以地面只能在"算取景"这一处跟着走 ——
+   * 漏掉任何一条重新取景的路径（换模型/换缩放保住角度的那条），地面就会停在上一只模型的位置上。
+   */
+  onFraming?: (framing: Framing) => void
   /** 相机开始/结束一次视角过渡、用户把它抓住时调一次：宿主据此通知页面 */
   onViewChange?: () => void
 }
@@ -85,12 +91,14 @@ export interface ViewDirectorOptions {
  *   - 页面要某个预置视角时 `viewFrom(preset, true)`
  *   - 每帧 `advance(dt)` 推进过渡
  *   - 用户抓住相机时 `stop()`（过渡就地结束）
+ *   - 每次取景都会通过 `onFraming()` 报到宿主，宿主的网格线与地面阴影在那里跟着摆
  */
 export class ViewDirector {
   private readonly camera: THREE.PerspectiveCamera
   private readonly controls: ViewDirectorOptions['controls']
   private readonly viewDirection: THREE.Vector3
   private readonly onChange: () => void
+  private readonly onFraming: (framing: Framing) => void
 
   private scaleMode: ModelScaleMode
   private model: FramedModel | null = null
@@ -106,6 +114,7 @@ export class ViewDirector {
     this.controls = options.controls
     this.viewDirection = options.viewDirection
     this.scaleMode = options.scaleMode
+    this.onFraming = options.onFraming ?? (() => {})
     this.onChange = options.onViewChange ?? (() => {})
   }
 
@@ -213,7 +222,8 @@ export class ViewDirector {
 
   /**
    * The look-at point, the default camera's distance to it and the ground reference, by scale mode. Also puts the
-   * model at the height the mode gives it.
+   * model at the height the mode gives it, and reports the result to the host (`onFraming`): the model's height and
+   * the ground move together, so both have to be updated on every path that frames a model again.
    */
   framing(): Framing | null {
     const model = this.model
@@ -262,7 +272,9 @@ export class ViewDirector {
       ground.set(center.x, box.min.y, center.z)
       gridScale = Math.max(radius, 0.1) / 1.5
     }
-    return { target, dist, ground, gridScale }
+    const framing = { target, dist, ground, gridScale }
+    this.onFraming(framing)
+    return framing
   }
 
   /**

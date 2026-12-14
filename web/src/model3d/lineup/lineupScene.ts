@@ -209,7 +209,7 @@ export class LineupScene {
     this.surface.advance(dt, draw)
   }
 
-  /** 增强渲染：阴影、高光、边缘光、遮蔽（模型查看页的那一套）。模型是这个场景的，阴影按整条队伍近似 */
+  /** 增强渲染：阴影、高光、环境反射、遮蔽（模型查看页的那一套）。模型是这个场景的，阴影按整条队伍近似 */
   setEnhanced(enabled: boolean): void {
     if (enabled) {
       if (!this.enhance) this.enhance = new EnhancedRender()
@@ -304,7 +304,7 @@ export class LineupScene {
   }
 
   /**
-   * 增强渲染：阴影、高光、边缘光、遮蔽。它按"一个模型的包围盒和落脚点"工作，这里用整段队伍可见部分的
+   * 增强渲染：阴影、高光、环境反射、遮蔽。它按"一个模型的包围盒和落脚点"工作，这里用整段队伍可见部分的
    * 包围盒顶上 —— 阴影和地面阴影是按整条队伍近似的，不是逐只精确
    */
   private enhanceFrame(): void {

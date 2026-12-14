@@ -1,4 +1,4 @@
-// ─── 增强渲染：自阴影、物理高光、地面阴影、边缘光、环境光遮蔽 ──────────────────
+// ─── 增强渲染：自阴影、物理高光、镜面环境反射、地面阴影、环境光遮蔽 ──────────────
 //
 // `ModelViewerEngine` 的渲染扩展（types.ts 的 `ViewerExtension`）。引擎每帧在正式绘制之前把 renderer、
 // scene、camera、模型根节点、默认动作全程的包围盒、落地点和光照方向交给这里；其余都在本模块内完成，
@@ -27,8 +27,8 @@
 //
 // 与游戏的差别（读自着色器包）：游戏里只有 MT/Standard1st、MT/Bump、MT/Displacement 带 ShadowCaster 通道，
 // MT/StandardGen9、MT/Standard2nd、MT/GroundEffect1st 只接收、不投射（也没有 Fallback）。这里所有不透明的
-// 受光材质都投射。游戏的高光保留不变，叠加上去的物理高光是同色的（见 enhancedShader.ts）。地面、边缘光
-// 和遮蔽在游戏的着色器里都没有对应物，都是查看器自己加的。
+// 受光材质都投射。游戏的高光保留不变，叠加上去的物理高光是同色的（见 enhancedShader.ts）。地面、镜面环境
+// 反射和遮蔽在游戏的着色器里都没有对应物，都是查看器自己加的。
 
 import * as THREE from 'three'
 import type { MaterialUserData } from '../renderer/materialFactory'
@@ -54,11 +54,7 @@ const TRANSPARENT_QUEUE = 2450
  * did not look coated in the side-by-side renders of 2026-12-09.
  */
 const SPECULAR_GAIN = 4
-/**
- * What the rim-light slider's 1 means, as a multiple of the reflection of the environment off a dielectric.
- */
-const RIM_GAIN = 2
-/** The environment the rim reflects, linear. There is no environment map: a sky above the horizon, the dark below it */
+/** The environment a material without a sphere map reflects, linear. There is no environment map: a sky above the horizon, the dark below it */
 const ENV_SKY = /* @__PURE__ */ new THREE.Color(0.55, 0.66, 0.88)
 const ENV_GROUND = /* @__PURE__ */ new THREE.Color(0.05, 0.06, 0.09)
 /**
@@ -115,9 +111,12 @@ export const DEFAULT_ENHANCED_RENDER_SETTINGS: Readonly<Required<EnhancedRenderS
   shadowStrength: 1,
   // the user's choice of 2026-12-09, after the white highlight read as oily
   specularStrength: 0.05,
-  rimLight: 0.5,
   // the user's choice of 2026-12-10
   occlusion: 0.5,
+  // the strength of the environment reflection that replaced the rim light
+  environmentReflection: 0.3,
+  // the environment's diffuse light, tinted by each material's colour map; off by default
+  environmentDiffuse: 0.05,
 }
 /** Keeps the enhanced programs apart from the original ones in three's program cache */
 const PROGRAM_CACHE_KEY = 'pokedex-enhanced'
@@ -225,6 +224,9 @@ export class EnhancedRender implements ViewerExtension {
   /** what every occlusion pass reads of the camera: the tangent of half its field of view, its near and far plane */
   private readonly cameraParams = new THREE.Vector4()
 
+  /** world → view, for the environment reflection's matcap lookup; updated every frame */
+  private readonly envView = new THREE.Matrix4()
+
   /** the uniforms every enhanced material and stand-in shares */
   private readonly shared: Record<string, THREE.IUniform> = {
     // 阴影贴图和光源方向由 shadowMap 自己管，这里接进同一份对象
@@ -232,7 +234,9 @@ export class EnhancedRender implements ViewerExtension {
     [ENH_UNIFORMS.specular]: {
       value: DEFAULT_ENHANCED_RENDER_SETTINGS.specularStrength * SPECULAR_GAIN,
     },
-    [ENH_UNIFORMS.rim]: { value: DEFAULT_ENHANCED_RENDER_SETTINGS.rimLight * RIM_GAIN },
+    [ENH_UNIFORMS.envReflection]: { value: DEFAULT_ENHANCED_RENDER_SETTINGS.environmentReflection },
+    [ENH_UNIFORMS.envDiffuse]: { value: DEFAULT_ENHANCED_RENDER_SETTINGS.environmentDiffuse },
+    [ENH_UNIFORMS.view]: { value: this.envView },
     [ENH_UNIFORMS.envSky]: { value: ENV_SKY },
     [ENH_UNIFORMS.envGround]: { value: ENV_GROUND },
     [ENH_UNIFORMS.occlusion]: { value: DEFAULT_ENHANCED_RENDER_SETTINGS.occlusion },
@@ -340,10 +344,17 @@ export class EnhancedRender implements ViewerExtension {
 
   configure(patch: Partial<EnhancedRenderSettings>): void {
     Object.assign(this.settings, patch)
-    const strengths = ['shadowStrength', 'specularStrength', 'rimLight', 'occlusion'] as const
+    const strengths = [
+      'shadowStrength',
+      'specularStrength',
+      'environmentReflection',
+      'environmentDiffuse',
+      'occlusion',
+    ] as const
     for (const key of strengths) this.settings[key] = Math.min(Math.max(this.settings[key], 0), 1)
     this.shared[ENH_UNIFORMS.specular].value = this.settings.specularStrength * SPECULAR_GAIN
-    this.shared[ENH_UNIFORMS.rim].value = this.settings.rimLight * RIM_GAIN
+    this.shared[ENH_UNIFORMS.envReflection].value = this.settings.environmentReflection
+    this.shared[ENH_UNIFORMS.envDiffuse].value = this.settings.environmentDiffuse
     this.shared[ENH_UNIFORMS.occlusion].value = this.settings.occlusion
   }
 
@@ -368,6 +379,10 @@ export class EnhancedRender implements ViewerExtension {
       if (!this.active) this.groundShadow.visible = false
     }
     if (!this.active) return
+
+    // the environment reflection looks the material's sphere map up by the view-space normal: this frame's world → view
+    frame.camera.updateWorldMatrix(true, false)
+    this.envView.copy(frame.camera.matrixWorld).invert()
 
     // the enhanced shaders hold these textures in samplers whether or not they are drawn into this frame: until
     // a render target is set up its sampler would sit on an ordinary texture, and for a comparison sampler
@@ -504,6 +519,10 @@ export class EnhancedRender implements ViewerExtension {
     for (const [name, uniform] of Object.entries(this.shared)) material.uniforms[name] = uniform
     // the strength of the added highlight is the game's own highlight scale of the material
     material.uniforms[ENH_UNIFORMS.specularScale] = { value: original.uniforms._SpecularScale?.value ?? 0 }
+    // the sphere map is only sampled where the material binds a real one: the slot otherwise holds a 1×1 default
+    const sphereMap = original.uniforms._SphereMapTex?.value as THREE.Texture | undefined
+    const sphereWidth = (sphereMap?.image as { width?: number } | null | undefined)?.width ?? 0
+    material.uniforms[ENH_UNIFORMS.hasSphereMap] = { value: sphereWidth > 1 ? 1 : 0 }
     material.onBeforeCompile = (parameters) => {
       parameters.vertexShader = shaders.vs
       parameters.fragmentShader = shaders.fs

@@ -16,6 +16,17 @@ function makeModel(view: FramedModel['view'] = { angleMin: -45, angleMax: 45, ce
   }
 }
 
+/**
+ * 超级耿鬼：原游戏的查看器把它抬离地面（`homeViewerFraming` 的 groundY），是唯一"模型原点不在落地点上"的
+ * 情形；主数据的取景参数照抄 pokemon.json（scale 0.4042、viewCenterYFix 99）。
+ */
+function makeMegaGengar(): FramedModel {
+  const model = makeModel({ angleMin: 0, angleMax: 45, centerY: 99, scale: 0.4042 })
+  model.name = 'pm0094_51_00'
+  model.facts = { cutAtGround: true }
+  return model
+}
+
 function makeDirector(options: { scaleMode?: 'original' | 'fit' | 'auto'; model?: FramedModel | null } = {}) {
   const camera = new THREE.PerspectiveCamera(30, 1.5, 0.1, 100)
   camera.position.set(0, 0, 5)
@@ -26,18 +37,26 @@ function makeDirector(options: { scaleMode?: 'original' | 'fit' | 'auto'; model?
     update() {},
   }
   let changes = 0
+  /** 宿主那边的网格线（落地点）：和 `ModelViewerEngine.applyFraming` 一样只从取景报告里更新 */
+  const grid = new THREE.Vector3(Number.NaN, Number.NaN, Number.NaN)
+  /** 每次取景报上来的落地点 */
+  const grounds: THREE.Vector3[] = []
   const director = new ViewDirector({
     camera,
     controls,
     // 默认视角用引擎那一个（略俯的 3/4 视角），这样它和"正面"能区分开
     viewDirection: new THREE.Vector3(0.35, 0.22, 1).normalize(),
     scaleMode: options.scaleMode ?? 'auto',
+    onFraming: (framing) => {
+      grid.copy(framing.ground)
+      grounds.push(framing.ground.clone())
+    },
     onViewChange: () => {
       changes++
     },
   })
   director.setModel(options.model === undefined ? makeModel() : options.model)
-  return { camera, controls, director, changes: () => changes }
+  return { camera, controls, director, changes: () => changes, grid, grounds }
 }
 
 test('原始模式：固定机位、2 米高、注视点在 0.8 米处，网格按画面缩放', () => {
@@ -115,4 +134,65 @@ test('没有模型时：算不出框架，摆位与坐标轴都不动', () => {
     false,
   )
   assert.deepEqual(camera.position.toArray(), [0, 0, 5], '相机没挪')
+})
+
+/**
+ * 落地点是取景算出来的，宿主（`ModelViewerEngine`）只从 `onFraming` 里摆网格线与地面阴影。
+ * 下面几条盯的就是这一点：任何一条"重新取景"的路径都要把落地点报上去，否则模型抬起来了、地面还留在原处，
+ * 地面阴影就会悬在空中。
+ */
+test('每算一次取景就报一次落地点：默认视角、预置视角、保住角度的重新取景都算', () => {
+  const { director, grounds, grid } = makeDirector({ scaleMode: 'fit' })
+  assert.equal(Number.isNaN(grid.x), true, '还没取景时宿主手里没有落地点')
+
+  director.frameDefault()
+  assert.equal(grounds.length, 1, '默认视角报了一次')
+
+  director.viewFrom('side')
+  assert.equal(grounds.length, 2, '预置视角报了一次')
+
+  director.frameKeepingOrientation()
+  assert.equal(grounds.length, 3, '保住角度的重新取景报了一次')
+  assert.deepEqual([grid.x, grid.y, grid.z], [0, 0, 0], '普通模型的落地点在原点')
+})
+
+test('换模型保住角度（keep-view）时落地点跟着模型走：超级耿鬼在适合模式里被抬起来，地面也一起抬', () => {
+  // 先看一只普通的小模型：适合模式下它的原点就在地面上
+  const { director, grid } = makeDirector({ scaleMode: 'fit' })
+  director.frameDefault()
+  assert.equal(grid.y, 0, '普通模型：地面在原点')
+
+  // 换成超级耿鬼，保住相机的角度（dev/model 页与"换缩放模式"走的就是这条路）
+  const gengar = makeMegaGengar()
+  director.setModel(gengar)
+  director.frameKeepingOrientation()
+  const groundY = (1 - 0.4042) / (2 * 0.4042)
+  assert.ok(Math.abs(gengar.root.position.y - groundY) < 1e-9, '模型被抬到主数据给的高度')
+  assert.ok(Math.abs(grid.y - groundY) < 1e-9, `地面阴影和网格线也要抬到同一高度，实际 ${grid.y}`)
+
+  // 换回普通模型：地面回到原点
+  director.setModel(makeModel())
+  director.frameKeepingOrientation()
+  assert.equal(grid.y, 0, '换回普通模型后地面回到原点')
+})
+
+test('换缩放模式（保住角度）时落地点跟着模式走：适合 → 自动 → 原始 → 适合', () => {
+  const gengar = makeMegaGengar()
+  const { director, grid } = makeDirector({ scaleMode: 'fit', model: gengar })
+  director.frameDefault()
+  const groundY = (1 - 0.4042) / (2 * 0.4042)
+  assert.ok(Math.abs(grid.y - groundY) < 1e-9, '适合：模型抬起，地面跟着抬起')
+
+  director.setScaleMode('auto')
+  director.frameKeepingOrientation()
+  assert.equal(grid.y, 0, '自动：落地点是包围盒底面')
+  assert.equal(gengar.root.position.y, 0, '自动模式里模型原点落在地上')
+
+  director.setScaleMode('original')
+  director.frameKeepingOrientation()
+  assert.equal(grid.y, 0, '原始：落地点是原点')
+
+  director.setScaleMode('fit')
+  director.frameKeepingOrientation()
+  assert.ok(Math.abs(grid.y - groundY) < 1e-9, '回到适合：又抬起来')
 })

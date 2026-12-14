@@ -99,7 +99,7 @@
           type="button"
           class="size-btn size-enhanced"
           :class="{ active: enhanced }"
-          :title="enhanced ? '增强渲染：开（阴影、高光、边缘光、遮蔽）' : '增强渲染：关'"
+          :title="enhanced ? '增强渲染：开（阴影、高光、环境反射、遮蔽）' : '增强渲染：关'"
           @click="toggleEnhanced"
         >
           增强
@@ -154,7 +154,7 @@ const active = ref(0)
 const hitsRef = ref<HTMLElement | null>(null)
 const playing = ref(true)
 const speed = ref(1)
-/** 增强渲染：阴影、高光、边缘光、遮蔽。开着时顺手量一下帧率，看能否跑得动 */
+/** 增强渲染：阴影、高光、环境反射、遮蔽。开着时顺手量一下帧率，看能否跑得动 */
 const enhanced = ref(new URLSearchParams(location.search).has('enhanced'))
 /** 画面的帧率，每半秒更新一次 */
 const fps = ref(0)
