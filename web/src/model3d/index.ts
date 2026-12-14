@@ -15,4 +15,5 @@ export { readModelFacts, type ModelFacts } from './modelFacts'
 
 // 页面和查看器之间传的数据：模型信息、取景提示、光照与视角、设置与状态
 export type { AnimationItemInfo, ExpressionChannelInfo } from './types/model'
+export type { ModelClipDriverInfo, ModelClipEventInfo, ModelClipInfo, ModelLayerInfo, ModelLayerStateInfo } from './types/viewer'
 export type { EnhancedRenderSettings, GroundCutPolicy, LightingSettings, LoadedModelInfo, ModelFloatUsage, ModelMaterialPassInfo, ModelMaterialSummary, ModelMaterialTextureSlot, ModelMaterialUse, ModelNodeInfo, ModelNodeRole, ModelPartDriver, ModelPartSlot, ModelPartSummary, ModelScaleMode, ModelSkinInfo, ModelTextureInfo, ModelViewKey, ModelViewParams, ModelViewPreset, ViewerEngineOptions, ViewerExtension, ViewerFrameContext, ViewerSettings, ViewerState, ViewerStatus, ViewAxis } from './types/viewer'

@@ -88,6 +88,7 @@
               @loaded="onLoaded"
               @error="onLoadError"
               @skeleton-change="skeletonVisible = $event"
+              @clip-change="currentClip = $event"
             />
           </div>
           <ul v-if="problems.length" class="dev-problems">
@@ -102,34 +103,16 @@
       <aside class="dev-side">
         <div class="dev-tabs" role="tablist">
           <button
+            v-for="t in tabs"
+            :key="t.key"
             type="button"
             role="tab"
             class="dev-tab"
-            :class="{ active: sideTab === 'materials' }"
-            :aria-selected="sideTab === 'materials'"
-            @click="sideTab = 'materials'"
+            :class="{ active: sideTab === t.key }"
+            :aria-selected="sideTab === t.key"
+            @click="sideTab = t.key"
           >
-            材质<span class="dev-count">{{ materials.length }}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="dev-tab"
-            :class="{ active: sideTab === 'textures' }"
-            :aria-selected="sideTab === 'textures'"
-            @click="sideTab = 'textures'"
-          >
-            贴图<span class="dev-count">{{ textures.length }}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="dev-tab"
-            :class="{ active: sideTab === 'bones' }"
-            :aria-selected="sideTab === 'bones'"
-            @click="sideTab = 'bones'"
-          >
-            骨骼<span class="dev-count">{{ boneCount }}</span>
+            {{ t.label }}<span class="dev-count">{{ t.count }}</span>
           </button>
         </div>
 
@@ -161,7 +144,7 @@
           @select-texture="onSelectTexture"
         />
         <BonePanel
-          v-else
+          v-else-if="sideTab === 'bones'"
           :nodes="loadedInfo?.nodes ?? []"
           :skins="loadedInfo?.skins ?? []"
           :selected-node="selectedNode"
@@ -171,6 +154,18 @@
           @select-node="selectNode"
           @toggle-skeleton="toggleSkeleton"
         />
+        <AnimationPanel
+          v-else
+          :clips="loadedInfo?.clips ?? []"
+          :layers="loadedInfo?.layers ?? []"
+          :expressions="loadedInfo?.expressions ?? []"
+          :current-clip="currentClip"
+          :default-clip="loadedInfo?.defaultClipIndex ?? -1"
+          :has-info="!!loadedInfo"
+          :has-preview="!!preview"
+          @select-clip="selectClip"
+          @locate-node="locateNode"
+        />
       </aside>
     </div>
   </div>
@@ -178,6 +173,7 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import AnimationPanel from '../components/AnimationPanel.vue'
 import BonePanel from '../components/BonePanel.vue'
 import MaterialInspector from '../components/MaterialInspector.vue'
 import TexturePanel from '../components/TexturePanel.vue'
@@ -189,8 +185,9 @@ import type { Pokemon, PokemonModelView } from '../types'
  * 开发用页面：逐个检查 3D 模型的显示。左侧是图鉴里有模型的全部条目（含没有主数据行的超极巨化），
  * 中间是与详情页相同的模型视图，右侧是检查器：材质页（按部位列出材质，详情里有贴图、颜色、渲染状态
  * 和 ShaderProperty 驱动）交给 MaterialInspector，贴图页（贴图列表 + 选中贴图的 UV 窗口）交给
- * TexturePanel，骨骼页（节点树与蒙皮骨骼）交给 BonePanel。选中哪个材质、展开哪些部位、3D 里隔离哪一块、
- * UV 跟着哪一帧刷新都留在本页，子组件只读 props、用 emits 请求改动。
+ * TexturePanel，骨骼页（节点树与蒙皮骨骼）交给 BonePanel，动画页（动作 / 事件 / 图层 / 表情通道）交给
+ * AnimationPanel。选中哪个材质、展开哪些部位、3D 里隔离哪一块、UV 跟着哪一帧刷新、当前动作与视口骨骼显隐
+ * 都留在本页（查看器的设置是后两者的来源），子组件只读 props、用 emits 请求改动。
  */
 
 const PokemonModelViewer = defineAsyncComponent(() => import('../components/PokemonModelViewer.vue'))
@@ -280,7 +277,14 @@ watch([selectedTexture, selectedEdges], ([texture, edges]) => {
 
 // ─── 检查器：材质 / 部位 ─────────────────────────────────────────────────────
 
-type SideTab = 'materials' | 'textures' | 'bones'
+type SideTab = 'materials' | 'textures' | 'bones' | 'animations'
+/** 右栏的页签：名字与计数；顺序就是显示顺序 */
+const tabs = computed<{ key: SideTab; label: string; count: number }[]>(() => [
+  { key: 'materials', label: '材质', count: materials.value.length },
+  { key: 'textures', label: '贴图', count: textures.value.length },
+  { key: 'bones', label: '骨骼', count: boneCount.value },
+  { key: 'animations', label: '动画', count: animations.value.length },
+])
 const sideTab = ref<SideTab>('materials')
 /** 正在看哪个材质（LoadedModelInfo.materials 里的位置）；null 时是部位列表 */
 const selectedMaterial = ref<number | null>(null)
@@ -292,8 +296,12 @@ const isolation = ref<{ part: number; slot: number | null } | null>(null)
 const selectedNode = ref<number | null>(null)
 /** 3D 视口里是否显示骨骼：查看器的设置是唯一来源，改动经 skeleton-change 回来 */
 const skeletonVisible = ref(false)
+/** 正在播的动作（查看器 settings.clipIndex 的镜像，经 clip-change 回来；-1 是没有） */
+const currentClip = ref(-1)
 
 const materials = computed<ModelMaterialSummary[]>(() => loadedInfo.value?.materials ?? [])
+/** 查看器动作下拉里的那些动作（可播的）；动画页列的是全部，含表情看表片段与层内片段 */
+const animations = computed(() => loadedInfo.value?.animations ?? [])
 /** 页签上的骨骼数：所有蒙皮网格的骨骼加起来 */
 const boneCount = computed(() => (loadedInfo.value?.skins ?? []).reduce((sum, s) => sum + s.bones, 0))
 const parts = computed(() => loadedInfo.value?.parts ?? [])
@@ -359,6 +367,18 @@ function pickTexture(file: string | null): void {
 function selectNode(index: number): void {
   selectedNode.value = index
   viewerRef.value?.api.setBoneHighlight(index)
+}
+
+/** 动画页点了某个可播片段：让查看器切过去（状态经 clip-change 回来） */
+function selectClip(index: number): void {
+  currentClip.value = index
+  viewerRef.value?.api.setClip(index)
+}
+
+/** 动画页点了片段驱动的辅助节点：跳到骨骼页选中它，视口随之高亮 */
+function locateNode(index: number): void {
+  sideTab.value = 'bones'
+  selectNode(index)
 }
 
 /** 切换视口里的骨骼显隐（查看器设置里的那个开关） */
@@ -434,6 +454,8 @@ function onLoaded(info: LoadedModelInfo) {
   // 骨骼页的选中对新模型没有意义，视口里的高亮也一并撤掉
   selectedNode.value = null
   viewerRef.value?.api.setBoneHighlight(null)
+  // 换了模型动作回到它的默认动作（查看器那边同样会设，并经 clip-change 报回来）
+  currentClip.value = info.defaultClipIndex
   // 视图这时已经挂好，可以跟着它的帧刷新 UV 线
   stopFrames()
   stopFrames = viewerRef.value?.api.onFrame(onFrame) ?? (() => {})
@@ -830,6 +852,40 @@ onBeforeUnmount(() => {
 :global(.dev-muted) {
   color: var(--text2);
   font-size: 12px;
+}
+
+/* 三个检查器的面板顶部摘要行（N 部位 / N 节点 / N 片段…，有的右边挂个按钮） */
+:global(.dev-panel-summary) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--text2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 面板里的卡片：渲染状态、颜色、贴图槽、蒙皮、片段、图层……同一套边框、圆角与底色 */
+:global(.dev-card) {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg2);
+}
+
+/* 「标签 / 值」两列对齐的表：渲染状态、选中节点；值用 <b> */
+:global(.dev-kv) {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 1px 10px;
+  color: var(--text2);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+:global(.dev-kv b) {
+  min-width: 0;
+  color: var(--text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 :global(.dev-message) {

@@ -10,11 +10,7 @@ import type {
   LoadedModelInfo,
   ModelFloatUsage,
   ModelMaterialSummary,
-  ModelNodeInfo,
-  ModelNodeRole,
-  ModelPartSummary,
   ModelScaleMode,
-  ModelSkinInfo,
   ModelViewKey,
   ModelViewParams,
   ModelViewPreset,
@@ -27,6 +23,7 @@ import type {
   ViewAxis,
 } from '../types/viewer'
 import { createMeshUvEdgesReader, disposeModel, type MountedModel, mountInto } from './modelRuntime'
+import { summarizeClips, summarizeLayers, summarizeNodes, summarizeParts, summarizeSkins } from './modelSummary'
 import { RenderSurface } from './renderSurface'
 import { ViewDirector, type Framing } from './viewDirector'
 import { DEFAULT_LIGHTING, type SceneLight } from './sceneLight'
@@ -272,6 +269,7 @@ export class ModelViewerEngine {
     this.scene.add(this.skelHelper)
 
     const uvEdges = createMeshUvEdgesReader(runtime)
+    const nodes = summarizeNodes(built.model)
     const info: LoadedModelInfo = {
       name: model.name,
       tris: model.tris,
@@ -287,8 +285,10 @@ export class ModelViewerEngine {
       problems: built.problems,
       materials: summarizeMaterials(built, model),
       parts: summarizeParts(built.model),
-      nodes: summarizeNodes(built.model),
+      nodes,
       skins: summarizeSkins(built.model),
+      clips: summarizeClips(built.model, facts.clips, nodes),
+      layers: summarizeLayers(built.model),
     }
     this.modelInfo = info
     return info
@@ -789,94 +789,4 @@ function floatUsageOf(
     usage[name] = usedByShader ? 'shader' : stateProps.has(name) ? 'state' : 'unused'
   }
   return usage
-}
-
-/**
- * 节点树摘要（骨架页用）：父级、层级、本地位置与缩放，以及这个节点在模型里扮演什么角色——
- * 挂网格（mesh）、蒙皮骨骼（bone）、ShaderProperty 驱动（uv）、显隐驱动（vis）、模型原点（origin）、
- * 透明簇（cluster）。角色只是"这个节点被谁用到"，一个节点可以同时是网格挂载点和驱动节点。
- */
-function summarizeNodes(model: BuiltModel['model']): ModelNodeInfo[] {
-  const roles = new Map<number, Set<ModelNodeRole>>()
-  const add = (i: number, role: ModelNodeRole): void => {
-    if (i < 0 || i >= model.nodes.length) return
-    const set = roles.get(i) ?? new Set<ModelNodeRole>()
-    set.add(role)
-    roles.set(i, set)
-  }
-  for (const mesh of model.meshes) add(mesh.node, 'mesh')
-  for (const mesh of model.meshes) for (const bone of mesh.skin?.bones ?? []) add(bone, 'bone')
-  for (const d of model.shaderDrivers) {
-    add(d.node, 'uv')
-    add(d.overrideNode, 'uv')
-  }
-  for (const d of model.visDrivers) add(d.node, 'vis')
-  add(model.originNode, 'origin')
-  for (const c of model.clusters) add(c.node, 'cluster')
-
-  // 层级：从每个节点往上走到已知层级或根，再自上而下补出来（父子顺序不保证，环也不至于死循环）
-  const depths = new Map<number, number>()
-  for (let i = 0; i < model.nodes.length; i++) {
-    if (depths.has(i)) continue
-    const chain: number[] = []
-    const seen = new Set<number>()
-    let cur = i
-    while (cur >= 0 && cur < model.nodes.length && !depths.has(cur) && !seen.has(cur)) {
-      seen.add(cur)
-      chain.push(cur)
-      const parent = model.nodes[cur].parent
-      cur = parent === cur ? -1 : parent
-    }
-    let depth = cur >= 0 && depths.has(cur) ? (depths.get(cur) ?? 0) + 1 : 0
-    for (let k = chain.length - 1; k >= 0; k--) depths.set(chain[k], depth++)
-  }
-
-  return model.nodes.map((n, index) => ({
-    index,
-    name: n.name,
-    parent: n.parent,
-    depth: depths.get(index) ?? 0,
-    pos: [n.pos[0], n.pos[1], n.pos[2]],
-    scl: [n.scl[0], n.scl[1], n.scl[2]],
-    active: n.active,
-    roles: [...(roles.get(index) ?? [])],
-  }))
-}
-
-/** 每个蒙皮网格的骨骼摘要：骨骼数、根骨骼、顶点数 */
-function summarizeSkins(model: BuiltModel['model']): ModelSkinInfo[] {
-  const out: ModelSkinInfo[] = []
-  model.meshes.forEach((mesh, index) => {
-    if (!mesh.skin) return
-    out.push({
-      mesh: index,
-      meshName: mesh.name,
-      rootBoneIndex: mesh.rootBone,
-      rootBone: mesh.rootBone >= 0 ? (model.nodes[mesh.rootBone]?.name ?? '') : '',
-      bones: mesh.skin.bones.length,
-      vertices: mesh.vertexCount,
-    })
-  })
-  return out
-}
-
-/** 一个模型的部位摘要：每个网格一项，带它的材质槽与 ShaderProperty 驱动 */
-function summarizeParts(model: BuiltModel['model']): ModelPartSummary[] {
-  const groupOf = new Map<number, number>()
-  model.visibilityGroups.forEach((meshes, g) => {
-    for (const m of meshes) if (!groupOf.has(m)) groupOf.set(m, g)
-  })
-  return model.meshes.map((mesh, index) => ({
-    index,
-    name: mesh.name,
-    nodeName: model.nodes[mesh.node]?.name ?? '',
-    vertices: mesh.vertexCount,
-    tris: mesh.submeshes.reduce((sum, sm) => sum + sm.count / 3, 0),
-    enabled: mesh.enabled,
-    group: groupOf.get(index) ?? -1,
-    slots: mesh.submeshes.map((sm) => ({ slot: sm.slot, material: sm.material, tris: sm.count / 3 })),
-    drivers: model.shaderDrivers
-      .filter((d) => d.mesh === index)
-      .map((d) => ({ slot: d.slot, property: d.property, propertyType: d.propertyType })),
-  }))
 }

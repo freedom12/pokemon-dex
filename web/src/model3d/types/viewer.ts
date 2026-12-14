@@ -218,6 +218,10 @@ export interface LoadedModelInfo {
   nodes: ModelNodeInfo[]
   /** 每个蒙皮网格的骨骼；没有蒙皮时为空 */
   skins: ModelSkinInfo[]
+  /** 模型里的全部动作（比 `animations` 多表情看表片段与层内片段），带事件与它会动的驱动节点 */
+  clips: ModelClipInfo[]
+  /** Animator 图层：权重、默认状态、状态表 */
+  layers: ModelLayerInfo[]
 }
 
 /** 材质的一个贴图槽：`_MainTex`、`_LightMap` 之类 */
@@ -319,6 +323,61 @@ export interface ModelNodeInfo {
   /** 资产里这个节点是启用的 */
   active: boolean
   roles: ModelNodeRole[]
+}
+
+/** 一个动作里的脚本事件（Unity 的 AnimationEvent） */
+export interface ModelClipEventInfo {
+  /** 触发时刻，秒 */
+  time: number
+  /** 调用的函数名（AK_* 是游戏里动作通知的入口） */
+  fn: string
+  data: string
+  /** 整数参数（很多事件用 1 表示"开"） */
+  int?: number
+}
+
+/** 一个动作会动的辅助节点：ShaderProperty 的 UV 驱动，或者控制显隐的 CusAnimVis 节点 */
+export interface ModelClipDriverInfo {
+  node: number
+  name: string
+  role: 'uv' | 'vis'
+}
+
+/** 模型文件里的一个动作（含表情看表片段与层内片段；查看器下拉只用其中 playable 的那些） */
+export interface ModelClipInfo {
+  /** `ModelData.animations` 里的位置 */
+  index: number
+  /** 状态名（短名，如 ba10_waitA01） */
+  state: string
+  /** 资源里的动作名 */
+  name: string
+  duration: number
+  frames: number
+  loop: boolean
+  trackCount: number
+  /** 查看器的动作下拉里能不能选它：基础层与独立动作可以，表情看表片段与层内片段不行 */
+  playable: boolean
+  events: ModelClipEventInfo[]
+  drivers: ModelClipDriverInfo[]
+}
+
+/** 图层里的一个状态：名字与它指向的动作 */
+export interface ModelLayerStateInfo {
+  name: string
+  clip: number
+  /** 是不是这个图层的默认状态 */
+  default: boolean
+}
+
+/** Animator 的一个图层：权重、默认状态、状态表 */
+export interface ModelLayerInfo {
+  index: number
+  name: string
+  weight: number
+  default: string | null
+  /** 是不是游戏用 AK_PartsSkel01 切换权重的那个 loop 层 */
+  loop: boolean
+  states: ModelLayerStateInfo[]
 }
 
 /** 一个蒙皮网格的骨骼 */

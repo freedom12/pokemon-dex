@@ -1,6 +1,6 @@
 <template>
   <div class="dev-side-body dev-bones">
-    <div class="dev-bone-summary">
+    <div class="dev-panel-summary">
       <span>{{ nodes.length }} 节点</span>
       <span>{{ skins.length }} 蒙皮</span>
       <span v-if="boneTotal">{{ boneTotal }} 骨骼</span>
@@ -23,16 +23,16 @@
     <template v-else>
       <template v-if="selectedInfo">
         <div class="dev-sec-h">选中节点</div>
-        <div class="dev-node-detail">
-          <span class="dev-node-detail-key">节点</span>
+        <div class="dev-kv dev-card dev-node-detail">
+          <span>节点</span>
           <b>#{{ selectedInfo.index }} {{ selectedInfo.name }}</b>
-          <span class="dev-node-detail-key">父</span>
+          <span>父</span>
           <b>{{ selectedInfo.parent >= 0 ? '#' + selectedInfo.parent : '—' }}</b>
-          <span class="dev-node-detail-key">位置</span>
+          <span>位置</span>
           <b>{{ vecText(selectedInfo.pos) }}</b>
-          <span class="dev-node-detail-key">缩放</span>
+          <span>缩放</span>
           <b>{{ vecText(selectedInfo.scl) }}</b>
-          <span class="dev-node-detail-key">角色</span>
+          <span>角色</span>
           <b>{{ selectedInfo.roles.length ? selectedInfo.roles.map(roleLabel).join(' / ') : '—' }}</b>
         </div>
       </template>
@@ -40,7 +40,7 @@
       <template v-if="skins.length">
         <div class="dev-sec-h">蒙皮</div>
         <div class="dev-skins">
-          <div v-for="s in skins" :key="s.mesh" class="dev-skin">
+          <div v-for="s in skins" :key="s.mesh" class="dev-card dev-skin">
             <div class="dev-skin-head">
               <span class="dev-skin-name" :title="s.meshName">{{ s.meshName }}</span>
               <span class="dev-chip">{{ s.bones }} 骨骼</span>
@@ -146,6 +146,27 @@ watch(
   },
 )
 
+// 选中可能是从别处跳过来的（动画页点了驱动节点）：保证那一行在树里看得见——
+// 只看骨骼时它不是骨骼就退出过滤，祖先被收起就把祖先展开
+watch(
+  () => props.selectedNode,
+  (index) => {
+    if (index === null) return
+    const node = props.nodes[index]
+    if (!node) return
+    if (onlyBones.value && !node.roles.includes('bone')) onlyBones.value = false
+    if (!collapsed.value.size) return
+    const next = new Set(collapsed.value)
+    let parent = node.parent
+    let guard = 0
+    while (parent >= 0 && guard++ < props.nodes.length) {
+      next.delete(parent)
+      parent = props.nodes[parent]?.parent ?? -1
+    }
+    if (next.size !== collapsed.value.size) collapsed.value = next
+  },
+)
+
 const boneTotal = computed(() => props.skins.reduce((sum, s) => sum + s.bones, 0))
 /** 选中节点的那一条数据（页面给的是下标） */
 const selectedInfo = computed(() =>
@@ -219,15 +240,6 @@ function vecText(v: [number, number, number]): string {
   flex: 0 0 auto;
 }
 
-.dev-bone-summary {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  color: var(--text2);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
 .dev-bone-viewport,
 .dev-bone-filter {
   cursor: pointer;
@@ -257,25 +269,9 @@ function vecText(v: [number, number, number]): string {
   color: var(--accent);
 }
 
-/* 选中节点的属性表 */
+/* 选中节点的属性表：两列用公共的 .dev-kv、卡片用 .dev-card（见 DevModel），这里只管内边距 */
 .dev-node-detail {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 1px 10px;
   padding: 5px 9px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg2);
-  color: var(--text2);
-  font-size: 11.5px;
-  line-height: 1.45;
-}
-
-.dev-node-detail b {
-  min-width: 0;
-  color: var(--text);
-  font-weight: 600;
-  overflow-wrap: anywhere;
 }
 
 /* 蒙皮 */
@@ -287,9 +283,6 @@ function vecText(v: [number, number, number]): string {
 
 .dev-skin {
   padding: 5px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg2);
 }
 
 .dev-skin-head {

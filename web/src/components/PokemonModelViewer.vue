@@ -319,6 +319,8 @@ const emit = defineEmits<{
   error: [message: string]
   /** 视口里骨骼的显隐变了（设置菜单和页面上的按钮改的是同一个设置） */
   'skeleton-change': [visible: boolean]
+  /** 正在播的动作变了（下拉框、换模型时的默认动作、页面上的 api.setClip 都走这一条） */
+  'clip-change': [index: number]
 }>()
 
 // ─── 偏好的读写（详情页和 /dev/model 共用一份）────────────────────────────────
@@ -571,6 +573,12 @@ watch(
   (visible) => emit('skeleton-change', visible),
 )
 
+// 正在播的动作也只认 settings 这一份：下拉框、换模型时的默认动作、页面的 api.setClip 都报给外面
+watch(
+  () => settings.clipIndex,
+  (index) => emit('clip-change', index),
+)
+
 watch(showSettings, (open) => {
   // 捕获阶段：画布等元素自己处理按下事件时不会拦掉这一次
   if (open) document.addEventListener('pointerdown', onDocumentPointerDown, true)
@@ -686,6 +694,11 @@ const api = {
   /** 高亮一根骨骼（节点下标，见 `LoadedModelInfo.nodes`）；null 取消 */
   setBoneHighlight(index: number | null): void {
     engine?.setBoneHighlight(index)
+  },
+
+  /** 切到某个动作（`LoadedModelInfo.clips` 里的下标，通常用 `animations` 里那些可播的）；换完会发 `clip-change` */
+  setClip(index: number): void {
+    settings.clipIndex = index
   },
 }
 

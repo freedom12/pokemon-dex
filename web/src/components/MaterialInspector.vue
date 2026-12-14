@@ -36,19 +36,19 @@
       <template v-if="materialDetail.passes.length">
         <div class="dev-sec-h">渲染状态</div>
         <div class="dev-passes">
-          <div v-for="(p, i) in materialDetail.passes" :key="i" class="dev-pass">
+          <div v-for="(p, i) in materialDetail.passes" :key="i" class="dev-card dev-pass">
             <div class="dev-pass-head">
               <span class="dev-chip">pass {{ i }}</span>
               <code :title="p.shader">{{ p.shader }}</code>
             </div>
-            <div class="dev-pass-state">
+            <div class="dev-kv dev-pass-state">
               <!-- 有些 pass 在着色器包里没写 LIGHTMODE 标签（例如火焰遮罩），给条横线比留空好读 -->
-              <span class="dev-pass-key">LightMode</span><b>{{ p.lightMode || '—' }}</b>
-              <span class="dev-pass-key">Cull</span><b>{{ cullName(p.cull) }}</b>
-              <span class="dev-pass-key">ZTest</span><b>{{ zTestName(p.zTest) }}</b>
-              <span class="dev-pass-key">ZWrite</span><b>{{ zWriteName(p.zWrite) }}</b>
-              <span class="dev-pass-key">Blend</span><b>{{ blendName(p.src, p.dst) }}</b>
-              <span class="dev-pass-key">Queue</span><b>{{ p.queue }}</b>
+              <span>LightMode</span><b>{{ p.lightMode || '—' }}</b>
+              <span>Cull</span><b>{{ cullName(p.cull) }}</b>
+              <span>ZTest</span><b>{{ zTestName(p.zTest) }}</b>
+              <span>ZWrite</span><b>{{ zWriteName(p.zWrite) }}</b>
+              <span>Blend</span><b>{{ blendName(p.src, p.dst) }}</b>
+              <span>Queue</span><b>{{ p.queue }}</b>
             </div>
           </div>
         </div>
@@ -57,7 +57,7 @@
       <template v-if="colorEntries.length">
         <div class="dev-sec-h">颜色</div>
         <div class="dev-colors">
-          <div v-for="c in colorEntries" :key="c.key" class="dev-color" :title="c.key + ' = ' + c.css">
+          <div v-for="c in colorEntries" :key="c.key" class="dev-card dev-color" :title="c.key + ' = ' + c.css">
             <span class="dev-swatch" :style="{ backgroundColor: c.css }"></span>
             <span class="dev-color-key" :title="c.key + ' = ' + c.text">{{ c.key }}</span>
           </div>
@@ -71,7 +71,7 @@
             v-for="t in materialDetail.textures"
             :key="t.slot"
             type="button"
-            class="dev-texslot"
+            class="dev-card dev-texslot"
             :class="{ empty: !textureByFile(t.file) }"
             :disabled="!textureByFile(t.file)"
             :title="t.file ? '点击在贴图页打开' : '这个槽没有贴图'"
@@ -111,7 +111,7 @@
     </template>
 
     <template v-else>
-      <div class="dev-mat-summary">
+      <div class="dev-panel-summary">
         <span>{{ parts.length }} 部位</span>
         <span>{{ materials.length }} 材质</span>
         <span v-if="shaderCount">{{ shaderCount }} 着色器</span>
@@ -294,14 +294,6 @@ function textureByFile(file: string | null): ModelTextureInfo | null {
 /* 滚动容器里的每一项都按内容高度排（.dev-part 带 overflow:hidden，默认会被 flex 压扁） */
 .dev-mats > * {
   flex: 0 0 auto;
-}
-
-.dev-mat-summary {
-  display: flex;
-  gap: 12px;
-  color: var(--text2);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
 }
 
 .dev-chips {
@@ -571,9 +563,6 @@ function textureByFile(file: string | null): ModelTextureInfo | null {
   align-items: center;
   gap: 8px;
   padding: 3px 6px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg2);
   font-size: 11.5px;
 }
 
@@ -605,9 +594,6 @@ function textureByFile(file: string | null): ModelTextureInfo | null {
   gap: 8px;
   width: 100%;
   padding: 4px 6px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg2);
   color: var(--text);
   font: inherit;
   text-align: left;
@@ -669,9 +655,6 @@ function textureByFile(file: string | null): ModelTextureInfo | null {
 
 .dev-pass {
   padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg2);
 }
 
 .dev-pass-head {
@@ -691,24 +674,9 @@ function textureByFile(file: string | null): ModelTextureInfo | null {
   font-size: 11.5px;
 }
 
-/* 渲染状态一栏一项：标签列按内容定宽，值列左对齐，读起来是对齐的一列 */
+/* 渲染状态一栏一项：两列排布用公共的 .dev-kv（见 DevModel），这里只管和标题的间距 */
 .dev-pass-state {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 1px 10px;
   margin-top: 4px;
-  color: var(--text2);
-  font-size: 11.5px;
-  line-height: 1.45;
-}
-
-.dev-pass-key {
-  color: var(--text2);
-}
-
-.dev-pass-state b {
-  color: var(--text);
-  font-weight: 600;
 }
 
 /* 浮点属性和"颜色 / 贴图槽 / 渲染状态"是同一级的分段：标题用 .dev-sec-h 的字号字重，
