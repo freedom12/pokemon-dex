@@ -341,6 +341,7 @@ export async function buildModel(options: BuildModelOptions): Promise<BuiltModel
     }
 
     const s = lib.shaders.get(pathIdKey(t.m_Shader.m_PathID))
+    const stateProps = new Set<string>()
     const passes: MaterialPassData[] = []
     if (!s) {
       // 共享着色器库里没有这个材质用的着色器：整个材质不画
@@ -381,6 +382,7 @@ export async function buildModel(options: BuildModelOptions): Promise<BuiltModel
         const sv = (x: UnityShaderFloatProp): number => {
           const n = x.name
           if (n && n !== '<noninit>') {
+            stateProps.add(n)
             if (n in floats) return floats[n]
             if (n in ints) return ints[n]
           }
@@ -433,6 +435,7 @@ export async function buildModel(options: BuildModelOptions): Promise<BuiltModel
       floats,
       colors,
       textures: texs,
+      ...(stateProps.size ? { stateProps: [...stateProps] } : {}),
       ...(Object.keys(matrices).length ? { matrices } : {}),
       passes,
     })

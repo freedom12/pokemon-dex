@@ -204,6 +204,7 @@ export function mountModel(built: BuiltModel, env: ModelEnvironment, options: Mo
     textureFiles.push(info.file)
     textures.push({
       name: info.name,
+      file: info.file,
       width: mem.w,
       height: mem.h,
       srgb: info.srgb,

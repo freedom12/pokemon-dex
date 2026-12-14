@@ -113,6 +113,8 @@ export interface MaterialData {
   floats: Record<string, number>
   colors: Record<string, [number, number, number, number]>
   textures: Record<string, MaterialTexSlot>
+  /** 被 ShaderLab pass state 引用的属性名（`_CullMode`、`_ZWrite`、`_SrcBlend`…）：这些值进渲染状态，不进 GLSL */
+  stateProps?: string[]
   /**
    * Material matrix properties (`Material.SetMatrix`), 9 or 16 numbers each in row-major order, as Unity writes
    * them. None of the shipped models carries one — this Unity's `m_SavedProperties` has no `m_Matrices` — so this

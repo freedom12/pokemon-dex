@@ -229,11 +229,98 @@ export interface LoadedModelInfo {
   meshUvEdges: (textureIndex: number) => Float32Array | null
   /** 解码时跳过的部分（贴图解不开、动作读不出来、pass 找不到变体）：正常模型为空 */
   problems: BuildProblem[]
+  /** 这个模型用到的材质（按 `ModelData.materials` 的顺序） */
+  materials: ModelMaterialSummary[]
+  /** 这个模型的部位（`ModelData.meshes`：每个渲染器/网格一个部位） */
+  parts: ModelPartSummary[]
+}
+
+/** 材质的一个贴图槽：`_MainTex`、`_LightMap` 之类 */
+export interface ModelMaterialTextureSlot {
+  slot: string
+  /** 贴图在 `LoadedModelInfo.textures` 里的位置；贴图解不开时为 -1 */
+  textureIndex: number
+  /** Unity 的贴图文件名，`textureIndex` 为 -1 时也知道本该是哪张 */
+  file: string | null
+  st: [number, number, number, number]
+}
+
+/** 材质的一个 pass 的渲染状态（数字沿用 Unity 的枚举值） */
+export interface ModelMaterialPassInfo {
+  shader: string
+  lightMode: string
+  cull: number
+  zWrite: number
+  zTest: number
+  src: number
+  dst: number
+  srcA: number
+  dstA: number
+  queue: number
+}
+
+/** 一个浮点属性在实际渲染里的去向 */
+export type ModelFloatUsage = 'shader' | 'state' | 'unused'
+
+export interface ModelMaterialSummary {
+  /** `ModelData.materials` 里的位置 */
+  index: number
+  name: string
+  shaderName: string | null
+  keywords: string[]
+  queue: number
+  colors: Record<string, [number, number, number, number]>
+  floats: Record<string, number>
+  /** `floats` 里每一项的去向：着色器真的采样 / 只用于渲染状态 / 没用到 */
+  floatUsage: Record<string, ModelFloatUsage>
+  textures: ModelMaterialTextureSlot[]
+  passes: ModelMaterialPassInfo[]
+  /** 哪些部位/槽位用到了它 */
+  usedBy: ModelMaterialUse[]
+}
+
+export interface ModelMaterialUse {
+  part: number
+  partName: string
+  slot: number
+}
+
+export interface ModelPartSlot {
+  /** 渲染器材质数组里的槽位 */
+  slot: number
+  /** 用的是哪个材质（`ModelData.materials` 里的位置） */
+  material: number
+  tris: number
+}
+
+/** 部位：一个网格/渲染器（`ModelData.meshes` 的一项） */
+export interface ModelPartSummary {
+  /** `ModelData.meshes` 里的位置 */
+  index: number
+  name: string
+  /** 网格挂在哪个节点上（骨骼/预制体节点名） */
+  nodeName: string
+  vertices: number
+  tris: number
+  enabled: boolean
+  /** `visibilityGroups` 里包含它的第一组；没有就是 -1 */
+  group: number
+  slots: ModelPartSlot[]
+  /** 绑在这个部位槽位上的 ShaderProperty（材质动画的驱动） */
+  drivers: ModelPartDriver[]
+}
+
+export interface ModelPartDriver {
+  slot: number
+  property: string
+  propertyType: number
 }
 
 /** A texture of a loaded model, as uploaded to the GPU */
 export interface ModelTextureInfo {
   name: string
+  /** the Unity texture file (`m_Name` of the Texture2D), the key the materials' slots use */
+  file: string
   width: number
   height: number
   srgb: boolean

@@ -2,8 +2,8 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { ModelLibrary } from '../assets/library'
 import { DEFAULT_ENHANCED_RENDER_SETTINGS, EnhancedRender } from '../enhance/enhancedRender'
-import type { BuiltModel } from '../types/model'
-import type { EnhancedRenderSettings, GroundCutPolicy, LightingSettings, LoadedModelInfo, ModelScaleMode, ModelViewKey, ModelViewParams, ModelViewPreset, ViewerEngineOptions, ViewerExtension, ViewerFrameContext, ViewerSettings, ViewerState, ViewerStatus, ViewAxis } from '../types/viewer'
+import type { BuiltModel, ShaderVariantKey } from '../types/model'
+import type { EnhancedRenderSettings, GroundCutPolicy, LightingSettings, LoadedModelInfo, ModelFloatUsage, ModelMaterialSummary, ModelPartSummary, ModelScaleMode, ModelViewKey, ModelViewParams, ModelViewPreset, ViewerEngineOptions, ViewerExtension, ViewerFrameContext, ViewerSettings, ViewerState, ViewerStatus, ViewAxis } from '../types/viewer'
 import { createMeshUvEdgesReader, disposeModel, type MountedModel, mountInto } from './modelRuntime'
 import { RenderSurface } from './renderSurface'
 import { ViewDirector, type Framing } from './viewDirector'
@@ -255,6 +255,8 @@ export class ModelViewerEngine {
       // the layout is the one on show only while this model is
       meshUvEdges: (textureIndex) => (this.current === runtime ? uvEdges(textureIndex) : null),
       problems: built.problems,
+      materials: summarizeMaterials(built),
+      parts: summarizeParts(built.model),
     }
     this.modelInfo = info
     return info
@@ -518,6 +520,14 @@ export class ModelViewerEngine {
 
   /** Shows another of the model's visibility groups, such as Alcremie's sweets; takes effect on the next frame.
    *  Models without several groups ignore it. */
+  /**
+   * 只看这些 submesh（键 `mesh:slot`，见 `LoadedModelInfo.parts[].slots`）；null 恢复全部。
+   * 没有模型时什么也不做
+   */
+  setIsolatedSlots(keys: string[] | null): void {
+    this.current?.anim.setIsolatedSlots(keys)
+  }
+
   setVisibilityGroup(index: number): void {
     if (!this.current || this.current.anim.visibilityGroupIndex === index) return
     this.current.anim.visibilityGroupIndex = index
@@ -623,4 +633,119 @@ export class ModelViewerEngine {
     // 渲染器、环境、循环和尺寸监听都归 surface
     this.surface.dispose()
   }
+}
+/** 一个模型的材质摘要：给开发页按部位看材质用，带上它用了哪些贴图和哪些部位在用 */
+function summarizeMaterials(built: BuiltModel): ModelMaterialSummary[] {
+  const { model } = built
+  // 贴图在载入后的顺序：materials 里第一次出现的顺序，解不开的跳过（见 modelRuntime 的 texInfos）
+  const texIndex = new Map<string, number>()
+  for (const t of collectTextureFiles(built)) texIndex.set(t, texIndex.size)
+  // 每个变体的 GLSL 里出现过哪些标识符，用来判断材质属性有没有真的被采样（按变体缓存）
+  const shaderIdentifiers = new Map<string, Set<string>>()
+  const identifiersOf = (key: string): Set<string> | null => {
+    const variant = built.shaders.get(key as ShaderVariantKey)
+    if (!variant) return null
+    let ids = shaderIdentifiers.get(key)
+    if (!ids) {
+      ids = new Set<string>()
+      for (const source of [variant.fs, variant.vs]) {
+        const re = /[A-Za-z_][A-Za-z0-9_]*/g
+        let m: RegExpExecArray | null
+        while ((m = re.exec(source))) ids.add(m[0])
+      }
+      shaderIdentifiers.set(key, ids)
+    }
+    return ids
+  }
+  const materials: ModelMaterialSummary[] = model.materials.map((m, index) => ({
+    index,
+    name: m.name,
+    shaderName: m.shaderName,
+    keywords: [...m.keywords],
+    queue: m.queue,
+    colors: m.colors,
+    floats: m.floats,
+    floatUsage: floatUsageOf(m, identifiersOf),
+    textures: Object.entries(m.textures).map(([slot, s]) => ({
+      slot,
+      textureIndex: s.tex ? (texIndex.get(s.tex.file) ?? -1) : -1,
+      file: s.tex?.file ?? null,
+      st: s.st,
+    })),
+    passes: m.passes.map((p) => ({
+      shader: String(p.shader),
+      lightMode: p.lightMode,
+      cull: p.cull,
+      zWrite: p.zWrite,
+      zTest: p.zTest,
+      src: p.src,
+      dst: p.dst,
+      srcA: p.srcA,
+      dstA: p.dstA,
+      queue: p.queue,
+    })),
+    usedBy: [],
+  }))
+  for (const part of summarizeParts(model)) {
+    for (const s of part.slots) {
+      materials[s.material]?.usedBy.push({ part: part.index, partName: part.name, slot: s.slot })
+    }
+  }
+  return materials
+}
+
+/** 每个浮点属性的去向：着色器 GLSL 里出现过 → shader；只被 ShaderLab pass state 引用 → state；其余 unused */
+function floatUsageOf(
+  m: BuiltModel['model']['materials'][number],
+  identifiersOf: (key: string) => Set<string> | null,
+): Record<string, ModelFloatUsage> {
+  const stateProps = new Set(m.stateProps ?? [])
+  const usage: Record<string, ModelFloatUsage> = {}
+  for (const name of Object.keys(m.floats)) {
+    let usedByShader = false
+    for (const p of m.passes) {
+      const ids = identifiersOf(String(p.shader))
+      if (ids?.has(name)) {
+        usedByShader = true
+        break
+      }
+    }
+    usage[name] = usedByShader ? 'shader' : stateProps.has(name) ? 'state' : 'unused'
+  }
+  return usage
+}
+
+/** 贴图按 modelRuntime 里挂载时的顺序排（`usedBy` 与页面的贴图列表都按它） */
+function collectTextureFiles(built: BuiltModel): string[] {
+  const files: string[] = []
+  const seen = new Set<string>()
+  for (const m of built.model.materials) {
+    for (const s of Object.values(m.textures)) {
+      if (!s.tex || seen.has(s.tex.file)) continue
+      seen.add(s.tex.file)
+      if (built.textures.has(s.tex.file)) files.push(s.tex.file)
+    }
+  }
+  return files
+}
+
+/** 一个模型的部位摘要：每个网格一项，带它的材质槽与 ShaderProperty 驱动 */
+function summarizeParts(model: BuiltModel['model']): ModelPartSummary[] {
+  const groupOf = new Map<number, number>()
+  model.visibilityGroups.forEach((meshes, g) => {
+    for (const m of meshes) if (!groupOf.has(m)) groupOf.set(m, g)
+  })
+  return model.meshes.map((mesh, index) => ({
+    index,
+    name: mesh.name,
+    nodeName: model.nodes[mesh.node]?.name ?? '',
+    vertices: mesh.vertexCount,
+    tris: mesh.submeshes.reduce((sum, sm) => sum + sm.count / 3, 0),
+    enabled: mesh.enabled,
+    group: groupOf.get(index) ?? -1,
+    slots: mesh.submeshes.map((sm) => ({ slot: sm.slot, material: sm.material, tris: sm.count / 3 })),
+    drivers: model.shaderDrivers
+      .filter((d) => d.mesh === index)
+      .map((d) => ({ slot: d.slot, property: d.property, propertyType: d.propertyType })),
+  }))
 }

@@ -659,7 +659,15 @@ function onFrame(fn: () => void): () => void {
   return engine ? engine.onFrame(fn) : () => {}
 }
 
-defineExpose({ onFrame })
+/**
+ * 只看这些 submesh（键 `mesh:slot`，见 `LoadedModelInfo.parts[].slots`）；null 恢复全部。
+ * 没有模型时什么也不做
+ */
+function setIsolatedSlots(keys: string[] | null): void {
+  engine?.setIsolatedSlots(keys)
+}
+
+defineExpose({ onFrame, setIsolatedSlots })
 </script>
 
 <style scoped>

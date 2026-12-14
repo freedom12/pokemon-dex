@@ -204,6 +204,8 @@ export class ModelAnimationController {
   speed = 1
   /** which visibility group is on display; the game leaves this at the first group */
   visibilityGroupIndex = 0
+  /** 只看这些 submesh 时非空（键 `mesh:slot`），其余不画；null 是全部显示（开发页的"隔离"用） */
+  private isolatedSlots: Set<string> | null = null
 
   constructor(
     model: ModelData,
@@ -648,7 +650,27 @@ export class ModelAnimationController {
       const mesh = this.meshes[d.mesh]
       if (node && mesh) mesh.enabled = Math.abs(node.position.x) >= 0.005
     }
-    for (const m of this.meshes) m.group.visible = m.userVisible && m.enabled
+    const filter = this.isolatedSlots
+    this.meshes.forEach((m, i) => {
+      const visible = m.userVisible && m.enabled
+      let any = false
+      for (const part of m.parts) {
+        const ud = part.userData as RuntimeMeshPartUserData
+        const ok = filter === null || filter.has(i + ':' + ud.submesh.slot)
+        part.visible = visible && ok
+        any = any || ok
+      }
+      m.group.visible = visible && (filter === null || any)
+    })
+  }
+
+  /**
+   * 只看这些 submesh（键 `mesh:slot`，见 `LoadedModelInfo.parts[].slots`）；传 null 或空数组恢复全部。
+   * 一个 submesh 的每个 pass 共用同一个键，所以整块会一起显示。下一帧起生效
+   */
+  setIsolatedSlots(keys: string[] | null): void {
+    this.isolatedSlots = keys && keys.length ? new Set(keys) : null
+    this.applyVisibility()
   }
 
   /** Writes the bone matrices of the current pose into the skinning textures */
