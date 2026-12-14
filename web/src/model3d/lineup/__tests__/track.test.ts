@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import {
   type Band,
   type Camera,
-  centreBeside,
+  rootBeside,
   DEFAULT_HEIGHT,
   frameEdge,
   GIGANTAMAX_HEIGHT,
@@ -27,11 +27,11 @@ const band = (left: number, right: number, height = DEFAULT_HEIGHT, push = 0, ba
   push,
 })
 
-/** 排位用的那一只：一半多宽、画面要多高、和隔壁留多少 */
+/** 排位用的那一只：左右各伸出 half 米（关于原点对称）、画面要多高、和隔壁留多少 */
 const frame = (half: number, height = DEFAULT_HEIGHT, gap = 0.5, base = DEFAULT_HEIGHT): ModelFrame => ({
-  half,
+  minX: -half,
+  maxX: half,
   base,
-  offset: 0,
   height,
   push: 0,
   lift: 0,
@@ -208,35 +208,53 @@ test('两只之间留的空地：和两只的相机差成正比，和绝对大�
   near(roomBetween(DEFAULT_CAMERA, { height: DEFAULT_HEIGHT, push: 3 }, ASPECT), 1.5)
 })
 
-test('排位：中间落在整米上，往右取上一个整米，往左取下一个', () => {
-  near(centreBeside(beside(2), frame(1), 1, ASPECT), 4)
-  near(centreBeside(beside(2.3), frame(1), 1, ASPECT), 5)
-  near(centreBeside(beside(0), frame(1), -1, ASPECT), -2)
-  near(centreBeside(beside(0.3), frame(1), -1, ASPECT), -2)
+test('排位：根（模型原点）落在整米上，往右取上一个整米，往左取下一个', () => {
+  near(rootBeside(beside(2), frame(1), 1, ASPECT), 4)
+  near(rootBeside(beside(2.3), frame(1), 1, ASPECT), 5)
+  near(rootBeside(beside(0), frame(1), -1, ASPECT), -2)
+  near(rootBeside(beside(0.3), frame(1), -1, ASPECT), -2)
+})
+
+test('排位：包围盒偏向一边时，按相对原点的实际左右缘决定根落在哪个整米', () => {
+  // 根在 0，左边只伸 0.5、右边伸到 1.5（像尾巴很长的超级雷丘Y）
+  const lopsided: ModelFrame = {
+    minX: -0.5,
+    maxX: 1.5,
+    base: DEFAULT_HEIGHT,
+    height: DEFAULT_HEIGHT,
+    push: 0,
+    lift: 0,
+    gap: 0.5,
+  }
+  // 往右：前一只右侧 2 + 两边空地 1，下一只左缘要 ≥ 3；左缘 = 根 - 0.5，所以根最小 3.5 → 取 4
+  near(rootBeside(beside(2), lopsided, 1, ASPECT), 4)
+  // 往左：前一只左侧 0 - 两边空地 1，下一只右缘要 ≤ -1；右缘 = 根 + 1.5，所以根最大 -2.5 → 取 -3
+  near(rootBeside(beside(0), lopsided, -1, ASPECT), -3)
 })
 
 test('排位：中间的空地按两只的相机差留，连续几只大的之间不用各留一大段', () => {
   // 一样大的：只留普通的空地
-  near(centreBeside(beside(2), frame(1), 1, ASPECT), 4)
+  near(rootBeside(beside(2), frame(1), 1, ASPECT), 4)
   // 一般大小的后面跟着画面两倍高的：留出画面半宽要变的那一段
-  near(centreBeside(beside(2), frame(1, 2 * DEFAULT_HEIGHT), 1, ASPECT), 12)
+  near(rootBeside(beside(2), frame(1, 2 * DEFAULT_HEIGHT), 1, ASPECT), 12)
   // 反着来也一样
-  near(centreBeside(beside(2, 2 * DEFAULT_HEIGHT), frame(1), 1, ASPECT), 12)
+  near(rootBeside(beside(2, 2 * DEFAULT_HEIGHT), frame(1), 1, ASPECT), 12)
   // 两只都很大、差不多大：只留差的那一点
   const room = roomBetween({ height: 2 * DEFAULT_HEIGHT, push: 0 }, { height: 2.1 * DEFAULT_HEIGHT, push: 0 }, ASPECT)
   near(
-    centreBeside(beside(2, 2 * DEFAULT_HEIGHT), frame(1, 2.1 * DEFAULT_HEIGHT), 1, ASPECT),
+    rootBeside(beside(2, 2 * DEFAULT_HEIGHT), frame(1, 2.1 * DEFAULT_HEIGHT), 1, ASPECT),
     Math.ceil(2 + 0.5 + 0.5 + room + 1 - 1e-6),
   )
   // 往左排：空地照样留（0.5 + 0.5 的空地 + 画面半宽的差 + 一半宽）
-  near(centreBeside(beside(0, 2 * DEFAULT_HEIGHT), frame(1), -1, ASPECT), -10)
+  near(rootBeside(beside(0, 2 * DEFAULT_HEIGHT), frame(1), -1, ASPECT), -10)
 })
 
 test('量出来的一只：画面多高装得下它，又宽又扁的按宽度定，矮的按标准画面', () => {
   const big = modelFrame({ min: [-1, 0, -2], max: [1, 10, 2] }, ASPECT, 2.9)
   near(big.height, 10 / 0.72)
   near(big.base, DEFAULT_HEIGHT)
-  near(big.offset, 0)
+  near(big.minX, -1)
+  near(big.maxX, 1)
   near(big.push, 0)
   near(big.gap, 0.3)
   // 比标准画面矮的：还是标准画面那么高，镜头不会为它推近
@@ -246,6 +264,11 @@ test('量出来的一只：画面多高装得下它，又宽又扁的按宽度�
   // 又宽又扁的：宽度也要装得下
   const flat = modelFrame({ min: [-9, 0, 0], max: [9, 1, 1] }, ASPECT, 2.9)
   near(flat.height, 18 / (0.72 * ASPECT))
+  // 相对根不对称的包围盒：左右范围原样留着，不折成以根为中心的半宽
+  const lopsided = modelFrame({ min: [-0.5, 0, -1], max: [1.5, 1, 1] }, ASPECT, 2.9)
+  near(lopsided.minX, -0.5)
+  near(lopsided.maxX, 1.5)
+  near(lopsided.gap, 0.3)
 })
 
 test('同一批的前后位置：一样深、也一起站齐，镜头在它们之间不用前后挪', () => {
@@ -284,7 +307,7 @@ test('同一批的标准画面：矮的几只也停在同一个距离上，只�
   near(tall(54).height, 54 / 0.72)
   // 差不多大的两只：中间不用留空地（不用推拉），紧挨着排
   near(roomBetween(tall(20), tall(30), ASPECT), 0)
-  near(centreBeside(beside(2, base), frame(1, base), 1, ASPECT), 4)
+  near(rootBeside(beside(2, base), frame(1, base), 1, ASPECT), 4)
   // 一路走过去画面定在标准画面上
   const track = new Track(
     [band(-20, 0, base, 0, base), band(2, 22, base, 0, base), band(24, 44, base, 0, base)],

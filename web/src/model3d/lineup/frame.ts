@@ -2,6 +2,7 @@
 //
 // 模型的包围盒量好（bounds.ts / measureModel.ts）之后，装得下它要的画面多高、在队伍里占多宽、两只之间留多少空地，
 // 都由这里定：全是纯函数，不碰渲染器，也不管轨道（track.ts）怎么走。
+// 队伍里的站位对齐的是模型原点（根）；包围盒相对原点的左右范围可能不对称，占位和相邻排位都按实际的左右缘算。
 //
 // 过大的那些（装得下它要的画面比默认高的）站的位置要离隔壁远一些：差多少画面半宽，就留多宽，再按让路的差补一点
 // —— 镜头正好在这段空地里把画面缓到 / 缓回去（见 track.ts 的文件头）。
@@ -58,12 +59,12 @@ export interface Band extends Camera {
 
 /** 一只宝可梦量出来的尺寸，和由它定下的：在队伍里占多宽、画面多高才装得下它 */
 export interface ModelFrame {
-  /** 包围盒沿着队伍方向的一半宽 */
-  half: number
+  /** 相对模型原点（根），包围盒在队伍方向上的左缘：通常为负，但不一定关于原点对称 */
+  minX: number
+  /** 相对模型原点（根），包围盒在队伍方向上的右缘 */
+  maxX: number
   /** 它那一批的标准画面高度，米（超极巨化的是十倍的）：比这矮的也按这算，镜头不会为它推近 */
   base: number
-  /** 包围盒的中心相对模型原点的偏移：队伍里对齐的是中心 */
-  offset: number
   /** 装得下它要的画面高度，米：比这一批的标准画面矮的也按标准算，镜头不为它推近 */
   height: number
   /** 它在队伍坐标系里的前后位置（朝镜头挪多少）：同一批是同一个数，镜头在它们之间不用前后挪 */
@@ -81,16 +82,18 @@ export interface ModelFrame {
  * 自己再多挪。它和隔壁之间要留的空地不在这里定：看两只的相机差多少（见 roomBetween）。
  */
 export function modelFrame(extent: ModelExtent, aspect: number, floorDepth: number, base = DEFAULT_HEIGHT): ModelFrame {
-  const spanX = extent.max[0] - extent.min[0]
+  const minX = extent.min[0]
+  const maxX = extent.max[0]
+  const spanX = maxX - minX
   const top = Math.max(extent.max[1], 0.1)
   // 高的决定画面多高；又宽又扁的还要放得下它的宽度
   const height = Math.max(base, clamp(top / FILL, MIN_HEIGHT, MAX_HEIGHT), spanX / (FILL * aspect))
   // 背后伸得最远的：这一批的标准，或者它自己（更出格的才多挪）
   const back = Math.max(base * BACK_REACH, -extent.min[2])
   return {
-    half: spanX / 2,
+    minX,
+    maxX,
     base,
-    offset: (extent.min[0] + extent.max[0]) / 2,
     height,
     push: Math.max(0, back - floorDepth),
     lift: Math.max(0, -extent.min[1]),
@@ -116,11 +119,15 @@ export interface Beside extends Camera {
 }
 
 /**
- * 把 `next` 排在 `beside` 的旁边（往右 `dir` 是 1，往左是 -1），返回它中间的位置：往右挪到下一个整米，往左挪到
- * 上一个。中间留出的空地按两只的相机差来（见 roomBetween）：镜头正好在这段里从一只的画面缓到下一只的。
+ * 把 `next` 排在 `beside` 的旁边（往右 `dir` 是 1，往左是 -1），返回它根（模型原点）的位置：往右取下一个整米，
+ * 往左取上一个。相邻的边按相对原点的实际左右缘算，尾巴偏向一边的模型也不会挤到或离得太远。
+ * 中间留出的空地按两只的相机差来（见 roomBetween）：镜头正好在这段里从一只的画面缓到下一只的。
  */
-export function centreBeside(beside: Beside, next: ModelFrame, dir: 1 | -1, aspect: number): number {
+export function rootBeside(beside: Beside, next: ModelFrame, dir: 1 | -1, aspect: number): number {
   const room = roomBetween(beside, next, aspect)
-  const need = beside.edge + dir * (beside.gap + next.gap + room + next.half)
+  const distance = beside.gap + next.gap + room
+  // 往右：next 的左缘在 root + minX，要让它不小于 beside.edge + distance
+  // 往左：next 的右缘在 root + maxX，要让它不大于 beside.edge - distance
+  const need = dir > 0 ? beside.edge + distance - next.minX : beside.edge - distance - next.maxX
   return snapMetre(need, dir > 0 ? 'up' : 'down')
 }

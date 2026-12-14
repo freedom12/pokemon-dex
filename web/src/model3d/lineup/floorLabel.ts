@@ -206,7 +206,8 @@ export class FloorLabel {
     const room = (NEAR - CLEAR) * view - front
     const fit = Math.min(1, room / depth, breadth / (plate.width * view))
     if (fit < MIN_FIT) return false
-    plate.mesh.position.set(slot.centre - shift, 0.001 * view, near - (depth * fit) / 2)
+    // 名牌正对模型原点（根），不跟包围盒的中点走：尾巴偏到一边的宝可梦，字也还在身子正下方
+    plate.mesh.position.set(slot.origin - shift, 0.001 * view, near - (depth * fit) / 2)
     plate.mesh.scale.set(plate.width * view * fit, depth * fit, 1)
     return true
   }

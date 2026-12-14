@@ -75,13 +75,13 @@ export class RoarClock {
   }
 
   /**
-   * 该轮到它吼了吗：镜头走得到它的中间，而且照轨道走过去，走到它的中间时吼叫正好播到一半。镜头已经过了的
+   * 该轮到它吼了吗：镜头走得到它的站位，而且照轨道走过去，走到它的站位时吼叫正好播到一半。镜头已经过了的
    * 不补吼
    */
   private due(stop: Stop, track: Track, dolly: Dolly): boolean {
     const { slot, shown } = stop
-    if (!slot || !shown?.roar || slot.centre > dolly.reach) return false
-    const left = this.secondsTo(slot.centre, track, dolly)
+    if (!slot || !shown?.roar || slot.origin > dolly.reach) return false
+    const left = this.secondsTo(slot.origin, track, dolly)
     return left >= 0 && left <= shown.roar.seconds / 2
   }
 
@@ -99,7 +99,7 @@ export class RoarClock {
   private lateBy(stop: Stop, track: Track, dolly: Dolly): number {
     const shown = stop.shown
     if (!shown?.roar || !stop.slot) return 0
-    const late = shown.roar.seconds / 2 - this.secondsTo(stop.slot.centre, track, dolly)
+    const late = shown.roar.seconds / 2 - this.secondsTo(stop.slot.origin, track, dolly)
     return late > 0.05 ? Math.min(late, shown.roar.seconds / 2) : 0
   }
 

@@ -1,8 +1,9 @@
 // ─── 大小对比的队伍：谁站在哪儿，模型什么时候构建、挂上、放掉 ──────────────────
 //
-// 每只宝可梦在队伍（x 轴）上占一个位置，中间落在整米上。位置和大小多半在构建阶段就量好了（bounds.ts，见
-// LineupEntry.bounds）：队伍一交进来就整条排开。没量过的那一些等模型构建出来再排，从跳转时对准的那一只起往两边
-// 一只接一只，中间不留缺口；没构建好的那一只挡着，它后面的都还没排（排位的算法见 layout.ts）。
+// 每只宝可梦的根（模型原点）在队伍（x 轴）上落在整米的位置，包围盒按相对原点的实际范围向左、右占位。位置和大小
+// 多半在构建阶段就量好了（bounds.ts，见 LineupEntry.bounds）：队伍一交进来就整条排开。没量过的那一些等模型构建
+// 出来再排，从跳转时对准的那一只起往两边一只接一只，中间不留缺口；没构建好的那一只挡着，它后面的都还没排
+// （排位的算法见 layout.ts）。
 //
 // 模型只在快进入画面时才构建（后台线程，见 modelSource.ts），离开画面足够远就放掉。镜头的右缘不越过还没构建出来
 // 的那一只（停线见 limit）。
@@ -165,9 +166,9 @@ export class Row {
     return i
   }
 
-  /** 每只在队伍里的中间位置；还没排到的给 null */
+  /** 每只在队伍里的站位（模型原点的位置）；还没排到的给 null */
   centres(): (number | null)[] {
-    return this.stops.map((stop) => stop.slot?.centre ?? null)
+    return this.stops.map((stop) => stop.slot?.origin ?? null)
   }
 
   /** 还在构建的模型数（外加精灵球）：导出视频时等它归零，画面才不会缺一只 */
@@ -249,8 +250,8 @@ export class Row {
     const stop = this.stops[last]
     if (!stop?.slot) return x
     const final = this.stops[this.last]
-    // 终点还没算出来（最后一只刚排到）的话，先按它的中间算
-    let line = last >= this.last && final?.slot ? (end ?? final.slot.centre) : stop.slot.right - frameWidth / 2
+    // 终点还没算出来（最后一只刚排到）的话，先按它的站位算
+    let line = last >= this.last && final?.slot ? (end ?? final.slot.origin) : stop.slot.right - frameWidth / 2
     for (let i = from; this.stops[i]?.slot; i++) {
       const next = this.stops[i]
       if (!next.slot || next.slot.left > x + frameWidth) break
@@ -273,19 +274,19 @@ export class Row {
     return -1
   }
 
-  /** 镜头正对着的那一只的序号：中间在镜头左边（或正上）的排好了的里面最靠右的那一只 */
+  /** 镜头正对着的那一只的序号：站位在镜头左边（或正上）的排好了的里面最靠右的那一只 */
   facing(x: number, from: number): number {
     let i = from
     for (;;) {
       const cur = this.stops[i]
-      if (!cur?.slot || (!cur.failed && cur.slot.centre <= x)) break
+      if (!cur?.slot || (!cur.failed && cur.slot.origin <= x)) break
       i--
     }
     // 失败的是块空地，镜头走过它的时候还是对着它前头那一只
     let solid = this.stops[i]?.slot && !this.stops[i].failed ? i : -1
     for (;;) {
       const next = this.stops[i + 1]
-      if (!next?.slot || next.slot.centre > x) break
+      if (!next?.slot || next.slot.origin > x) break
       i++
       if (!next.failed) solid = i
     }
@@ -377,14 +378,14 @@ export class Row {
       const stop = this.stops[i]
       if (!stop.slot || stop.slot.left > till) break
       if (!stop.shown && !stop.failed && stop.frame) {
-        spots.push({ at: stop.slot.centre - stop.frame.offset, push: stop.frame.push })
+        spots.push({ at: stop.slot.origin, push: stop.frame.push })
       }
     }
     for (let i = index - 1; i >= 0; i--) {
       const stop = this.stops[i]
       if (!stop.slot || stop.slot.right < from) break
       if (!stop.shown && !stop.failed && stop.frame) {
-        spots.push({ at: stop.slot.centre - stop.frame.offset, push: stop.frame.push })
+        spots.push({ at: stop.slot.origin, push: stop.frame.push })
       }
     }
     this.balls.place(spots, this.shift, view)
@@ -395,7 +396,8 @@ export class Row {
     for (const stop of this.mounted) {
       const { shown, slot, frame } = stop
       if (shown && slot && frame) {
-        shown.mounted.root.position.set(slot.centre - frame.offset - this.shift, frame.lift, frame.push)
+        // 模型原点（根）就站在整米的站位上；包围盒不对称也不把它挪到中间去
+        shown.mounted.root.position.set(slot.origin - this.shift, frame.lift, frame.push)
       }
     }
   }

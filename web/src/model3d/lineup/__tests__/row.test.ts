@@ -6,7 +6,7 @@ import type { ModelExtent } from '../modelSource'
 import { Row, type RowOptions, type Shown } from '../row'
 import { DEFAULT_HEIGHT, frameEdge, GIGANTAMAX_HEIGHT } from '../frame'
 
-const STOP = { centre: 0, left: 0, right: 0, gap: 0 }
+const STOP = { origin: 0, left: 0, right: 0, gap: 0 }
 
 /** 后台线程的替身：精灵球的请求一直不回来 */
 const source = { cancelAll() {}, load: () => new Promise<never>(() => {}) }
@@ -29,10 +29,10 @@ function rowOf(centres: (number | null | 'failed')[], anchor = 0, unbuilt: numbe
     if (centre === null) return
     if (centre === 'failed') {
       stop.failed = true
-      stop.slot = { ...STOP, centre: edge }
+      stop.slot = { ...STOP, origin: edge }
       return
     }
-    stop.slot = { ...STOP, centre, left: centre - 1, right: centre + 1 }
+    stop.slot = { ...STOP, origin: centre, left: centre - 1, right: centre + 1 }
     edge = centre + 1
     if (!unbuilt.includes(i)) stop.shown = {} as Shown
   })
@@ -114,19 +114,19 @@ const entryOf = (i: number, bounds: ModelBounds | null, gigantamax = false) => (
   group: 0,
   bounds,
 })
-const centres = (row: Row) => row['stops'].map((stop: { slot: { centre: number } | null }) => stop.slot?.centre ?? null)
+const origins = (row: Row) => row['stops'].map((stop: { slot: { origin: number } | null }) => stop.slot?.origin ?? null)
 
 test('有构建阶段量的包围盒：队伍一交进来就整条排开，不用等模型构建出来', () => {
   const row = emptyRow()
   row.setEntries([0, 1, 2, 3, 4].map((i) => entryOf(i, small)))
   row.reset(1)
   // 目标在 0，两边各隔两米一只
-  assert.deepEqual(centres(row), [-2, 0, 2, 4, 6])
+  assert.deepEqual(origins(row), [-2, 0, 2, 4, 6])
   assert.deepEqual(row['placed'], { first: 0, last: 4 })
   // 一米高的：比标准画面矮，还是按标准画面算
   assert.equal(row.at(3)!.frame!.height, DEFAULT_HEIGHT)
   row.reset(0)
-  assert.deepEqual(centres(row), [0, 2, 4, 6, 8])
+  assert.deepEqual(origins(row), [0, 2, 4, 6, 8])
   // 都构建出来之前镜头不越过去
   assert.equal(row.limit(-9, 16, 0, null), -0.5 - 8)
   row.at(0)!.shown = {} as Shown
@@ -136,11 +136,41 @@ test('有构建阶段量的包围盒：队伍一交进来就整条排开，不�
   assert.equal(row.limit(-9, 16, 0, null), 5.5 - 8)
 })
 
+test('摆模型：根（模型原点）站在整米的站位上，包围盒偏向一边也不把根挪走', () => {
+  // 像超级雷丘Y：根在 0，身体右边拖着长尾巴，包围盒是 [-0.2, 1.8] 而不是对称的 [-1, 1]
+  const lopsided: ModelBounds = { idle: box([-0.2, 0, -0.5], [1.8, 1, 0.5]), roar: null }
+  const row = emptyRow()
+  row.setEntries([entryOf(0, lopsided)])
+  row.reset(0)
+  const stop = row.at(0)!
+  assert.equal(stop.slot!.origin, 0)
+  assert.equal(stop.slot!.left, -0.2)
+  assert.equal(stop.slot!.right, 1.8)
+
+  let placed: number[] = []
+  stop.shown = {
+    mounted: {
+      root: {
+        position: {
+          set(x: number, y: number, z: number) {
+            placed = [x, y, z]
+          },
+        },
+      },
+    },
+    roar: null,
+  } as unknown as Shown
+  row['mounted'].add(stop)
+  row['position']()
+  // 根就在整米的站位 0，不减包围盒中点；左右占位的不对称只体现在 slot 的边上
+  assert.equal(placed[0], 0)
+})
+
 test('没量的那一只挡着：它后面的即使量过也先不排', () => {
   const row = emptyRow()
   row.setEntries([entryOf(0, small), entryOf(1, small), entryOf(2, null), entryOf(3, small), entryOf(4, small)])
   row.reset(0)
-  assert.deepEqual(centres(row), [0, 2, null, null, null])
+  assert.deepEqual(origins(row), [0, 2, null, null, null])
   assert.deepEqual(row['placed'], { first: 0, last: 1 })
   // 目标自己没量：什么都排不了，等它构建出来
   row.reset(2)
@@ -155,7 +185,8 @@ test('超极巨化的放大十倍了再排；画面按十倍的标准，排好�
   row.reset(0)
   // 放大十倍：宽 1 米、高 10 米
   assert.equal(row.at(1)!.scale, 10)
-  assert.equal(row.at(1)!.frame!.half, 0.5)
+  assert.equal(row.at(1)!.frame!.minX, -0.5)
+  assert.equal(row.at(1)!.frame!.maxX, 0.5)
   // 镜头按十倍的标准画面看，矮的也按这里算
   assert.equal(row.at(1)!.frame!.base, GIGANTAMAX_HEIGHT)
   assert.equal(row.at(1)!.frame!.height, GIGANTAMAX_HEIGHT)

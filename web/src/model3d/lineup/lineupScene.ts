@@ -151,7 +151,7 @@ export class LineupScene {
   }
 
   /**
-   * 队伍从第 `index` 只重新排开，别处的模型都放掉；镜头直接落在它正中的位置上，它就在画面正中，从头吼一声
+   * 队伍从第 `index` 只重新排开，别处的模型都放掉；镜头直接落在它的站位（模型原点）上，它就在画面正中，从头吼一声
    */
   seek(index: number): void {
     if (!this.row.length) return
@@ -171,15 +171,15 @@ export class LineupScene {
   }
 
   /**
-   * 队伍从第 `index` 只重新排开、轨道重算，然后把镜头放到 `target` 上：它正中、路线的起点，或者路线的终点。
-   * 落在正中时它就在画面正中，从头吼一声；起点、终点上没有宝可梦（只有一只精灵球），不用吼
+   * 队伍从第 `index` 只重新排开、轨道重算，然后把镜头放到 `target` 上：它的站位、路线的起点，或者路线的终点。
+   * 落在站位上时它就在画面正中，从头吼一声；起点、终点上没有宝可梦（只有一只精灵球），不用吼
    */
   private jump(index: number, target: 'start' | 'centre' | 'end'): void {
     this.row.reset(index)
     this.index = index
     this.retrack()
     const slot = this.row.at(index)?.slot
-    const fallback = slot?.centre ?? 0
+    const fallback = slot?.origin ?? 0
     const x =
       target === 'start' ? (this.row.start ?? fallback) : target === 'end' ? (this.track.end ?? fallback) : fallback
     if (target === 'centre') this.roars.hailAt(index)
@@ -241,17 +241,17 @@ export class LineupScene {
     return this.row.centres().map((centre) => (centre === null ? null : this.track.secondsBetween(start, centre)))
   }
 
-  /** 上一只 / 下一只：滑到挨着的那一只的中间，它吼叫一声，镜头从那儿接着走 */
+  /** 上一只 / 下一只：滑到挨着的那一只的站位，它吼叫一声，镜头从那儿接着走 */
   step(direction: 1 | -1): void {
     const to = this.row.neighbour(this.index, direction)
-    const target = this.row.at(to)?.slot?.centre
+    const target = this.row.at(to)?.slot?.origin
     if (target === undefined) return
     this.roars.hailAt(to)
     this.dolly.glideTo(target, this.frameWidth)
   }
 
   /**
-   * 画面中心在它的包围盒里的那一只：它的名牌到这时候出现。正对着的那一只的中间已经在画面中心左边，它的包围盒
+   * 画面中心在它的包围盒里的那一只：它的名牌到这时候出现。正对着的那一只的站位已经在画面中心左边，它的包围盒
    * 也是，所以只往前找。失败的那只是块空地，不算
    */
   private get entered(): number {

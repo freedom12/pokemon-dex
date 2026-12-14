@@ -258,17 +258,23 @@ function toggleEnhanced() {
 /** 正在播放的叫声：同一时间只放一只，新的吼叫会打断旧的 */
 let cryAudio: HTMLAudioElement | null = null
 
-/** 宝可梦开始播吼叫动作（跳到它、上一只 / 下一只到位、检阅经过）时放它的叫声 */
-function onRoar(index: number) {
-  if (!soundOn.value || EXPORT) return
+/** 放第 index 只的叫声 */
+function playCry(index: number) {
   const src = rows.value[index]?.p.cry
   if (!src) return
   const audio = (cryAudio ??= new Audio())
+  audio.preload = 'auto'
   audio.src = src
   audio.currentTime = 0
   void audio.play().catch(() => {
     // 自动播放被浏览器拦住或音频加载失败时只是不出声，不打断动画
   })
+}
+
+/** 宝可梦开始播吼叫动作（跳到它、上一只 / 下一只到位、检阅经过）时放它的叫声 */
+function onRoar(index: number) {
+  if (!soundOn.value || EXPORT) return
+  playCry(index)
 }
 
 function stopCry() {
@@ -279,7 +285,13 @@ function stopCry() {
 
 function toggleSound() {
   soundOn.value = !soundOn.value
-  if (!soundOn.value) stopCry()
+  if (!soundOn.value) {
+    stopCry()
+    return
+  }
+  // 打开时趁这次点击直接播当前这一只：既让用户马上听到反馈，也在 iOS Safari 等浏览器里
+  // 用一次真实手势解锁这个 Audio，否则之后动画里异步调 play() 会被自动播放策略拦住。
+  if (!EXPORT) playCry(progress.value.index)
 }
 
 /**
