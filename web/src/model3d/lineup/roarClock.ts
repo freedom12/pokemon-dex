@@ -17,20 +17,13 @@ const ROAR_IN = 0.18
 const ROAR_OUT = 0.25
 
 export class RoarClock {
+  /** @param onStart 吼叫动作真的开始时的回调：跳转 / 上一只的等吼也从这里走，页面据此同步叫声 */
+  constructor(private readonly onStart?: (stop: Stop) => void) {}
+
   /** 滑过去之后正对着它、等它吼的那一只；-1 是没有 */
   private hail = -1
   /** 正在吼的那几只 */
   private readonly roaring = new Set<Stop>()
-  /** 吼叫动作真的开始时的监听：跳转 / 上一只的等吼也从这里走，页面据此同步叫声 */
-  private readonly startListeners = new Set<(stop: Stop) => void>()
-
-  /** 监听吼叫动作开始；返回取消监听 */
-  onStart(fn: (stop: Stop) => void): () => void {
-    this.startListeners.add(fn)
-    return () => {
-      this.startListeners.delete(fn)
-    }
-  }
 
   /** 让这一只等着吼（上一只 / 下一只滑到它，或者跳转落在它正中）：到站了就从动作开头吼 */
   hailAt(index: number): void {
@@ -113,6 +106,6 @@ export class RoarClock {
     anim.playClipBlended(shown.roar.clip, ROAR_IN)
     if (into > 0) anim.seek(into)
     this.roaring.add(stop)
-    for (const fn of this.startListeners) fn(stop)
+    this.onStart?.(stop)
   }
 }

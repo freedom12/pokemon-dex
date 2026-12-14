@@ -86,7 +86,7 @@ export class LineupScene {
   private dirty = false
   /** 镜头正对着的那一只 */
   private index = 0
-  private readonly roars = new RoarClock()
+  private readonly roars: RoarClock
   private playing = true
   private speed = 1
 
@@ -120,7 +120,7 @@ export class LineupScene {
         this.dirty = true
       },
     })
-    this.roars.onStart((stop) => {
+    this.roars = new RoarClock((stop) => {
       const index = this.row.indexOf(stop)
       if (index < 0) return
       for (const fn of this.roarListeners) fn(index)

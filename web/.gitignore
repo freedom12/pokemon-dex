@@ -27,3 +27,5 @@ out
 .tmp/
 scripts/cache/
 out/
+__pycache__/
+*.pyc

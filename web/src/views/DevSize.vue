@@ -273,14 +273,22 @@ function playCry(index: number) {
 
 /** 宝可梦开始播吼叫动作（跳到它、上一只 / 下一只到位、检阅经过）时放它的叫声 */
 function onRoar(index: number) {
-  if (!soundOn.value || EXPORT) return
-  playCry(index)
+  if (soundOn.value) playCry(index)
 }
 
 function stopCry() {
   if (!cryAudio) return
   cryAudio.pause()
   cryAudio.currentTime = 0
+}
+
+/** 停掉并释放音频：离开页面时调用 */
+function disposeCry() {
+  if (!cryAudio) return
+  cryAudio.pause()
+  cryAudio.removeAttribute('src')
+  cryAudio.load()
+  cryAudio = null
 }
 
 function toggleSound() {
@@ -291,7 +299,7 @@ function toggleSound() {
   }
   // 打开时趁这次点击直接播当前这一只：既让用户马上听到反馈，也在 iOS Safari 等浏览器里
   // 用一次真实手势解锁这个 Audio，否则之后动画里异步调 play() 会被自动播放策略拦住。
-  if (!EXPORT) playCry(progress.value.index)
+  playCry(progress.value.index)
 }
 
 /**
@@ -460,12 +468,7 @@ function installExport(): void {
 
 onBeforeUnmount(() => {
   counting = false
-  stopCry()
-  if (cryAudio) {
-    cryAudio.removeAttribute('src')
-    cryAudio.load()
-    cryAudio = null
-  }
+  disposeCry()
   window.removeEventListener('keydown', onKey)
   // 导出模式改的是整个 document 的样式：走之前还回去，不然跳页之后导航栏还藏着一路
   document.body.classList.remove('export-size')
