@@ -19,6 +19,12 @@ interface ActiveModelRuntime extends MountedModel {
 
 /** 默认相机相对注视点的方向（模型空间，+Z 为正面），缺省是略带俯角的 3/4 视角 */
 const DEFAULT_VIEW_DIRECTION = new THREE.Vector3(0.35, 0.22, 1).normalize()
+/**
+ * 地面挡住它下面的东西的那块平面：不画颜色，只写深度。比地面低这么多（米），网格线和地面阴影才不会被它挡住。
+ */
+const GROUND_OCCLUDER_DEPTH = 1e-3
+/** 那块平面比默认相机的距离大多少倍：够大就行，它的边看不见（它不画颜色） */
+const GROUND_OCCLUDER_SPAN = 6
 /** 视角坐标系的那三条轴：模型空间的 +X（它的左侧）、+Y（上）、+Z（正面） */
 const VIEW_AXES: { key: ModelViewPreset; dir: THREE.Vector3 }[] = [
   { key: 'side', dir: new THREE.Vector3(1, 0, 0) },
@@ -40,6 +46,11 @@ export class ModelViewerEngine {
   private readonly viewDirection: THREE.Vector3
   private readonly controls: OrbitControls
   private readonly grid: THREE.GridHelper
+  /**
+   * 地面本身：一块不画颜色、只写深度的平面，摆在落地点那一层，于是地面以下的部分被挡住（海地鼠的沙堆、
+   * 待机时沉到原点以下的模型都算）。网格线与地面阴影比它高一点点，不受影响。
+   */
+  private readonly groundOccluder: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>
   /** 地面切怎么喂（见 `GroundCutPolicy`）：挂模型时交给 `mountInto`，量包围盒也跟着它走 */
   private readonly groundCut: GroundCutPolicy
   /** 地面（网格线与地面阴影所在的那个点，世界空间）：每次取景都跟着取景走（`applyFraming`） */
@@ -131,6 +142,17 @@ export class ModelViewerEngine {
     this.grid = new THREE.GridHelper(4, 16, 0x4d6285, 0x2c3a54)
     this.grid.visible = options.showGrid ?? false
     this.scene.add(this.grid)
+
+    // 地面挡住它下面的东西：一块不画颜色、只写深度的平面。摆位与大小每次取景跟着落地点走（applyFraming）
+    this.groundOccluder = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide }),
+    )
+    this.groundOccluder.rotation.x = -Math.PI / 2
+    // 在地面阴影（renderOrder -1）和模型之前画：先把深度钉住，后面比它低的片元都过不了深度测试
+    this.groundOccluder.renderOrder = -2
+    this.groundOccluder.frustumCulled = false
+    this.scene.add(this.groundOccluder)
 
     // 场上有谁：透明排序每帧按它算距离
     this.surface.trackModels(() => (this.current ? [this.current] : []))
@@ -377,6 +399,9 @@ export class ModelViewerEngine {
     this.grid.scale.setScalar(f.gridScale)
     this.grid.position.copy(f.ground)
     this.ground.copy(f.ground)
+    // 地面比网格线、地面阴影低一点点：后两者在它的深度上要能画出来
+    this.groundOccluder.position.set(f.ground.x, f.ground.y - GROUND_OCCLUDER_DEPTH, f.ground.z)
+    this.groundOccluder.scale.setScalar(Math.max(f.dist, 1) * GROUND_OCCLUDER_SPAN)
   }
 
   /**
@@ -591,6 +616,8 @@ export class ModelViewerEngine {
     } else {
       this.grid.material.dispose()
     }
+    this.groundOccluder.geometry.dispose()
+    this.groundOccluder.material.dispose()
     // 扩展（增强渲染）是引擎造的，引擎释放
     this.extension?.dispose?.()
     // 渲染器、环境、循环和尺寸监听都归 surface

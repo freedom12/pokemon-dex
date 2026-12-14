@@ -74,8 +74,11 @@ interface LoopLayer {
 
 const ONE_KEY = new Float32Array([0])
 const IDENT = new THREE.Matrix4()
-/** 量一次包围盒时，一只网格最多取多少个顶点（子网格之间平均分） */
-const MEASURE_SAMPLES = 2000
+/**
+ * 量一次包围盒时，一只网格最多看多少个顶点。多数模型一共也没几个顶点（实测 3.6k–10.5k），于是全都看一遍、
+ * 量出来是精确值；只有顶点特别多的才按比例抽样，抽到这么多为止。
+ */
+const MEASURE_MAX_SAMPLES = 30_000
 /** 每个 three 动作对应的模型数据：事件从这里取（动作表、默认动作那些查询在 modelFacts.ts） */
 const clipSource = new WeakMap<THREE.AnimationClip, AnimationData>()
 
@@ -663,7 +666,8 @@ export class ModelAnimationController {
 
   /**
    * Expands `box` with the model's extent in the current pose. Skinned vertices are evaluated from
-   * the bone matrices (at most ~2000 samples per mesh); meshes hidden at this pose are skipped.
+   * the bone matrices; every vertex of a model of ordinary size is looked at (exact bounds), and only a model with
+   * tens of thousands of vertices is sampled (`MEASURE_MAX_SAMPLES`). Meshes hidden at this pose are skipped.
    */
   measureBounds(box: THREE.Box3): THREE.Box3 {
     const anyVisible = this.meshes.some((m) => m.group.visible)
@@ -696,9 +700,13 @@ export class ModelAnimationController {
     }
     if (!submeshes.length) return
 
-    // 一只网格总共取这么多个顶点，平均分给它的子网格
-    const budget = Math.max(1, Math.floor(MEASURE_SAMPLES / submeshes.length))
+    // 把所有子网格的索引连起来数，每隔 step 个取一个：顶点少的模型 step=1（每个顶点都看，量出来是精确值），
+    // 顶点特别多的才抽样到 MEASURE_MAX_SAMPLES 为止。样本密度按各子网格的顶点数摊开，只取它真正画到的顶点。
+    let total = 0
+    for (const { geometry, position } of submeshes) total += geometry.index ? geometry.index.count : position.count
+    const step = Math.max(1, Math.ceil(total / MEASURE_MAX_SAMPLES))
     const nodeMatrix = m.md.node >= 0 ? this.nodes[m.md.node].matrixWorld : IDENT
+    let cursor = 0
     for (const { geometry, position, cut } of submeshes) {
       const skinIndex = m.skin && m.boneData ? geometry.getAttribute(ATTRIBUTE.skinIndex) : null
       const skinWeight = m.skin && m.boneData ? geometry.getAttribute(ATTRIBUTE.skinWeight) : null
@@ -706,10 +714,8 @@ export class ModelAnimationController {
       // 有索引就按这个子网格自己的顶点取：同一份顶点缓冲被几个子网格共用，不按索引会把别人的顶点算进来
       const index = geometry.index
       const count = index ? index.count : position.count
-      const step = Math.max(1, Math.floor(count / budget))
 
-      for (let i = 0; i < count; i += step) {
-        const vertex = index ? Number(index.array[i]) : i
+      const addVertex = (vertex: number): void => {
         const v = this.boundsPoint.fromArray(position.array, vertex * 3)
         if (skinned && skinIndex && skinWeight && m.boneData) {
           const out = this.boundsSkinned.set(0, 0, 0)
@@ -731,6 +737,12 @@ export class ModelAnimationController {
         if (cut && v.y < 0) v.y = 0
         box.expandByPoint(v)
       }
+
+      // 接着上一个子网格的相位往下取，跨子网格的间距也均匀
+      for (let i = (step - (cursor % step)) % step; i < count; i += step) addVertex(index ? Number(index.array[i]) : i)
+      cursor += count
+      // 每个子网格的最后一个顶点也看一眼：极值常常正好落在它上面
+      if (count > 0) addVertex(index ? Number(index.array[count - 1]) : count - 1)
     }
   }
 

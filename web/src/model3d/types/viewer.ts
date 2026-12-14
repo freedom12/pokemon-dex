@@ -182,7 +182,10 @@ export interface ViewerFrameContext {
   bounds: THREE.Box3
   /** 指向光源的方向（世界空间），即模型着色器计算光照用的那一个 */
   lightDir: THREE.Vector3
-  /** 模型脚下的落地点（世界空间），即引擎放置网格线的位置；没有模型时为原点 */
+  /**
+   * 模型脚下的落地点（世界空间）：引擎在这里放网格线、地面阴影，并挡住地面以下的部分（不画颜色、只写深度的
+   * 那块平面在它下面一点点）；没有模型时为原点
+   */
   ground: THREE.Vector3
 }
 
