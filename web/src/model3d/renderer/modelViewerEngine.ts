@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { ModelLibrary } from '../assets/library'
 import { DEFAULT_ENHANCED_RENDER_SETTINGS, EnhancedRender } from '../enhance/enhancedRender'
 import type { BuiltModel } from '../types/model'
-import type { EnhancedRenderSettings, LightingSettings, LoadedModelInfo, ModelScaleMode, ModelViewKey, ModelViewParams, ModelViewPreset, ViewerEngineOptions, ViewerExtension, ViewerFrameContext, ViewerSettings, ViewerState, ViewerStatus, ViewAxis } from '../types/viewer'
+import type { EnhancedRenderSettings, GroundCutPolicy, LightingSettings, LoadedModelInfo, ModelScaleMode, ModelViewKey, ModelViewParams, ModelViewPreset, ViewerEngineOptions, ViewerExtension, ViewerFrameContext, ViewerSettings, ViewerState, ViewerStatus, ViewAxis } from '../types/viewer'
 import { createMeshUvEdgesReader, disposeModel, type MountedModel, mountInto } from './modelRuntime'
 import { RenderSurface } from './renderSurface'
 import { ViewDirector, type Framing } from './viewDirector'
@@ -40,6 +40,8 @@ export class ModelViewerEngine {
   private readonly viewDirection: THREE.Vector3
   private readonly controls: OrbitControls
   private readonly grid: THREE.GridHelper
+  /** 地面切怎么喂（见 `GroundCutPolicy`）：挂模型时交给 `mountInto`，量包围盒也跟着它走 */
+  private readonly groundCut: GroundCutPolicy
   /** 地面（网格线与地面阴影所在的那个点，世界空间）：每次取景都跟着取景走（`applyFraming`） */
   private readonly ground = new THREE.Vector3()
   /** 相机对着模型怎么站、怎么转（取景、预置视角、平滑过渡都在它里面） */
@@ -90,6 +92,7 @@ export class ModelViewerEngine {
       : DEFAULT_VIEW_DIRECTION
     this.autoRotate = options.autoRotate ?? false
     this.onError = options.onError
+    this.groundCut = options.groundCut ?? 'origin'
     this.lightingSettings = { ...DEFAULT_LIGHTING, ...options.lighting }
 
     // 增强渲染由引擎构造和释放：页面只给设置
@@ -192,6 +195,7 @@ export class ModelViewerEngine {
       built,
       env: this.surface.environment,
       parent: this.scene,
+      groundCut: this.groundCut,
       preload: { renderer: this.renderer, scene: this.scene, camera: this.camera },
     })
     const { anim, facts } = model

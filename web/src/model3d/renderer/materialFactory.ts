@@ -150,6 +150,27 @@ function sizeVec(type: string, a: readonly number[]): THREE.Vector4 | THREE.Vect
   return a[0]
 }
 
+/** 材质给的矩阵属性是不是这个 uniform 要的那一种：`mat4` 要 16 个数，`mat3` 要 9 个 */
+function isMatrixValue(type: string, values: readonly number[]): boolean {
+  return (type === 'mat4' && values.length === 16) || (type === 'mat3' && values.length === 9)
+}
+
+/**
+ * 一个矩阵属性绑成 three 的矩阵。Unity 的 `Material.SetMatrix` 按行主序存 16（或 9）个数，
+ * three 的 `set()` 也按行主序收，所以直接铺进去，不用转置。
+ */
+function matrixFromRowMajor(type: string, a: readonly number[]): THREE.Matrix4 | THREE.Matrix3 {
+  if (type === 'mat4') {
+    return new THREE.Matrix4().set(
+      a[0], a[1], a[2], a[3],
+      a[4], a[5], a[6], a[7],
+      a[8], a[9], a[10], a[11],
+      a[12], a[13], a[14], a[15],
+    )
+  }
+  return new THREE.Matrix3().set(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8])
+}
+
 function defaultBuiltinValue(info: UniformTypeInfo): unknown {
   if (info.array) return new Float32Array(16)
   switch (info.type) {
@@ -188,6 +209,7 @@ export function buildUnityMaterial(
 
   for (const [u, info] of Object.entries(sh.types)) {
     let v: unknown
+    const matrix = m.matrices?.[u]
     if (info.type.startsWith('sampler')) {
       const t = m.textures[u]
       if (t?.tex) {
@@ -195,6 +217,8 @@ export function buildUnityMaterial(
       } else {
         v = defs[u] ? getDefaultTexture(defaults, defs[u].tex) : defaults.white
       }
+    } else if (matrix && isMatrixValue(info.type, matrix)) {
+      v = matrixFromRowMajor(info.type, matrix)
     } else if (u.endsWith('_ST') && m.textures[u.slice(0, -3)]) {
       const st = m.textures[u.slice(0, -3)].st
       v = new THREE.Vector4(st[0], st[1], st[2], st[3])

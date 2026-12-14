@@ -91,6 +91,11 @@ interface UnityMaterialAsset {
         m_Offset: { x: number; y: number }
       },
     ][]
+    /**
+     * `Material.SetMatrix` 的值。这批资源的 Unity 里根本没有这个字段（`m_SavedProperties` 只有
+     * TexEnvs / Ints / Floats / Colors），所以实际解出来基本总是空的；留着是为了将来别的包带上它时不被静默丢掉。
+     */
+    m_Matrices?: [string, Record<string, unknown>][]
   }
 }
 
@@ -323,6 +328,12 @@ export async function buildModel(options: BuildModelOptions): Promise<BuiltModel
         st: [v.m_Scale.x, v.m_Scale.y, v.m_Offset.x, v.m_Offset.y],
       }
     }
+    // 矩阵属性（`Material.SetMatrix`）：按字号数的叶子节点顺序取，9 或 16 个数才算数（行主序，Unity 的写法）
+    const matrices: Record<string, number[]> = {}
+    for (const [n, v] of sp.m_Matrices || []) {
+      const values = Object.values(v ?? {}).filter((x): x is number => typeof x === 'number')
+      if (values.length === 9 || values.length === 16) matrices[n] = values
+    }
 
     let kws = Array.from(t.m_ValidKeywords || [])
     if (!kws.length && t.m_ShaderKeywords) {
@@ -347,13 +358,22 @@ export async function buildModel(options: BuildModelOptions): Promise<BuiltModel
         const progs = p.progVertex.m_PlayerSubPrograms
         if (!progs?.[0]?.length) continue
         const v = pickShaderVariant(s, p, kws)
-        const f = v ? lib.variant(s, v.m_BlobIndex) : null
-        if (!f) {
-          // 有程序却抽不出源码：这个 pass 不画（值得报出来）
+        if (!v) {
+          // 有程序，但着色器包里没有关键字对得上的变体：这个 pass 不画（和"空 pass"不是一回事，值得报出来）
           problems.push({
             kind: 'shader',
             subject: t.m_Name,
-            message: `抽不出着色器源码（pass ${lm || '默认'}，blob ${v?.m_BlobIndex ?? '?'}）`,
+            message: `找不到匹配的着色器变体（pass ${lm || '默认'}）`,
+          })
+          continue
+        }
+        const f = lib.variant(s, v.m_BlobIndex)
+        if (!f) {
+          // 有变体却抽不出源码：这个 pass 不画（值得报出来）
+          problems.push({
+            kind: 'shader',
+            subject: t.m_Name,
+            message: `抽不出着色器源码（pass ${lm || '默认'}，blob ${v.m_BlobIndex}）`,
           })
           continue
         }
@@ -413,6 +433,7 @@ export async function buildModel(options: BuildModelOptions): Promise<BuiltModel
       floats,
       colors,
       textures: texs,
+      ...(Object.keys(matrices).length ? { matrices } : {}),
       passes,
     })
     const idx = materials.length - 1

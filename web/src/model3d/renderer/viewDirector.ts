@@ -20,11 +20,10 @@ export interface Framing {
 export interface FramedModel {
   name: string
   root: THREE.Group
-  /** 默认动作全程的包围盒，挂上时量好 */
+  /** 默认动作全程的包围盒，挂上时量好；已被地面切掉的顶点不算在内（`measureBounds`） */
   bounds: THREE.Box3
   /** 相机提示（注视点高度、俯仰限制、缩放） */
   view: ModelViewParams | null
-  facts: { cutAtGround: boolean }
   anim: { measureBounds(box: THREE.Box3): THREE.Box3 }
 }
 
@@ -259,8 +258,6 @@ export class ViewDirector {
       if (box.isEmpty()) {
         box.set(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1))
       }
-      // a model cut at its origin shows nothing below the ground: that part does not count
-      if (model.facts.cutAtGround) box.min.y = Math.max(box.min.y, 0)
       const size = box.getSize(new THREE.Vector3())
       const center = box.getCenter(new THREE.Vector3())
       const radius = Math.max(size.length() * 0.5, 0.05)

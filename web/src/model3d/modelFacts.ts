@@ -6,10 +6,19 @@
 // 从前这些查询挂在 `ModelAnimationController` 上，于是量一个模型的包围盒要先造一整套骨骼和 mixer
 // （见 lineup/measureModel.ts），后台线程里白建一遍。
 
-import type { AnimationItemInfo, ExpressionChannelInfo, ModelData } from './types/model'
+import type { AnimationItemInfo, ExpressionChannelInfo, MaterialData, ModelData } from './types/model'
 
 /** The only shader that discards everything below the model's origin */
 export const GROUND_CUT_SHADER = 'MT/GroundEffect1st'
+
+/**
+ * Whether this material's fragments below the model's origin are discarded (`MT/GroundEffect1st`). It is a
+ * per-material fact, not a per-model one: Mega Gengar's body and eyes all use it, while a model that carries a
+ * ground decal uses it for that one decal only — the body of such a model keeps whatever it has below the origin.
+ */
+export function cutsAtGround(material: Pick<MaterialData, 'shaderName'> | null | undefined): boolean {
+  return material?.shaderName === GROUND_CUT_SHADER
+}
 
 /**
  * 游戏给宝可梦叫声用的状态，`clipOfState` 按它找吼叫动作。dex 用到的 1532 个非异色模型里 1258 个有它
@@ -26,7 +35,9 @@ export interface ModelFacts {
   defaultClip: number
   /** 表情通道：层名、动作序号、`steps` 秒的采样时刻 */
   expressions: ExpressionChannelInfo[]
-  /** 材质把原点以下切掉（`MT/GroundEffect1st`）：包围盒不该算看不见的部分 */
+  /** 每个材质会不会把原点以下切掉（`cutsAtGround`），按材质序号；量包围盒时逐子网格用 */
+  cutMaterials: readonly boolean[]
+  /** 模型里有材质会切（`cutMaterials` 里有一个真的）；只想知道"这只模型有没有地面切"时用它 */
   cutAtGround: boolean
   /** 基础层里叫 `state` 的那个状态对应第几个动作；没有时 -1 */
   clipOfState(state: string): number
@@ -85,11 +96,13 @@ export function readModelFacts(model: ModelData): ModelFacts {
     }
   }
 
+  const cutMaterials = model.materials.map((m) => cutsAtGround(m))
   return {
     clips,
     defaultClip,
     expressions,
-    cutAtGround: model.materials.some((m) => m.shaderName === GROUND_CUT_SHADER),
+    cutMaterials,
+    cutAtGround: cutMaterials.some(Boolean),
     clipOfState: (state) => base?.states.find((s) => s.name === state)?.clip ?? -1,
   }
 }

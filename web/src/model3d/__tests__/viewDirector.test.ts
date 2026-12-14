@@ -11,7 +11,6 @@ function makeModel(view: FramedModel['view'] = { angleMin: -45, angleMax: 45, ce
     root: new THREE.Group(),
     bounds: new THREE.Box3(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1)),
     view,
-    facts: { cutAtGround: false },
     anim: { measureBounds: (box: THREE.Box3) => box },
   }
 }
@@ -23,7 +22,6 @@ function makeModel(view: FramedModel['view'] = { angleMin: -45, angleMax: 45, ce
 function makeMegaGengar(): FramedModel {
   const model = makeModel({ angleMin: 0, angleMax: 45, centerY: 99, scale: 0.4042 })
   model.name = 'pm0094_51_00'
-  model.facts = { cutAtGround: true }
   return model
 }
 

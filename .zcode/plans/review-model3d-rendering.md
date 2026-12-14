@@ -784,4 +784,32 @@ if (u_xlatb0.x) { discard; }                                       // 93-94 行
 | **D. 补 `m_Matrices` 解码**（材质矩阵属性进 `MaterialData`） | 数据契约补全，避免将来静默丢失 | 小 |
 | **E. 要真把游戏行为钉死**：用 `unpack/_tools` 里的 Il2CppDumper/ghidra 反汇编 `MitakePrefabEntity.UpdateRenderStates`（0x1ED5B58）与 `ModelController2.Init`（0x1C51678），看它到底把哪些矩阵写进 property block | metadata 只能证明"没有这个字符串"，反汇编才能证明"写了什么" | 中（要起 ghidra，一次几十行伪代码） |
 
+> 进度（2026-12-14）：**A / C / D / E 都已完成**，B 仍未做。E 的结论在下面「2026-12-14：E 反汇编确认」一节。
+
 > 现场结论：**这句 discard 在我们的查看器里是"有效"的（原游戏里是死代码），硬边是 discard 的固有行为**。所以"和原游戏不一致"有两层：一是我们多切了一刀；二是即使要切，也得自己补抗锯齿。切口本身的位置（原点平面）和 Gengar 的建模意图（静止时底面贴地）是吻合的。
+
+### 2026-12-14：A / C / D 已落地（B、E 仍未做）
+
+| 做了什么 | 落在哪 | 结果 |
+|---|---|---|
+| **A 地面切改到材质/子网格层** | `modelFacts.cutsAtGround` / `ModelFacts.cutMaterials`（逐材质）；`animationController.expandByMesh` 按**子网格自己的索引缓冲**采样，只把会切的子网格钳到 `y ≥ 0` | 取景（`viewDirector`）与 `lineup/measureModel` 里那两处模型级 `min.y = max(min.y, 0)` 一起去掉：量出来的包围盒本身就是"看得见的范围"。只有"既带地面贴花、身体又真的在原点以下"的模型会变；抽查 16 只（含超级耿鬼）只有耿鬼有地面切材质，且 6 个材质全切 → 结果与旧口径一致 |
+| **C `_worldToOrigin` 显式策略** | `GroundCutPolicy = 'origin' \| 'off'`，`ViewerEngineOptions.groundCut` → `mountInto` → `drawPart`（喂原点节点的逆 / 喂全 0 矩阵）与量包围盒 | 默认 `origin` 与改动前画面一致（截图核对）；`off` 复刻"原游戏不喂"，顺带看到一个之前没写的耦合：同一个矩阵也是遮罩高度淡出的输入，全 0 时 `_BottomLine`/`_TopLine` 的淡出恒为满值，**整只耿鬼都会变成地面色**（头到脚洋红），不只是去掉切口 |
+| **D 材质矩阵属性** | `MaterialData.matrices` + builder 读 `m_SavedProperties.m_Matrices`（9/16 个数，行主序）+ `materialFactory` 按 `mat3`/`mat4` 绑 `Matrix3/4` | 实测这批资源里**没有** `m_Matrices`（Unity 6000 的 `m_SavedProperties` 只有 TexEnvs / Ints / Floats / Colors），所以是补数据契约 + 绑定 + 单测，当前资源不走这条路 |
+
+顺带：`modelBuilder` 把"这个 pass 没有子程序（空 pass，静默跳过）""有程序但找不到匹配变体""有变体但抽不出源码"三种情况分成了三种报告，不再把后两种混成一句。
+
+### 2026-12-14：E 反汇编确认（结论：游戏**不喂**这个矩阵，而且喂不了）
+
+反编译归档在 `unpack/decompiled/`（4653 个类型的原生伪 C + 元数据 + 着色器反射，见那里的 README）。逐层核对：
+
+| 层 | 证据 | 结论 |
+|---|---|---|
+| 着色器 | `06_shaders/MT_GroundEffect1st/platform18_reflection.txt` 里这个 uniform 的反射名是 **`_worldToOrigin`**，且落在 `VGlobals…`（顶点全局）块里，和 `_ProjectionParams` / `unity_MatrixVP` / `unity_ObjectToWorld` 同一组；`shaderlab.txt` 的 46 个 `Properties` 里没有任何矩阵属性 | 它**不是材质属性**，只能当全局 uniform 由引擎/脚本填；引擎不认识这个名字 |
+| 材质数据 | 模型包里 `m_SavedProperties` 只有 `m_TexEnvs / m_Ints / m_Floats / m_Colors`（实扒耿鬼 6 个材质），没有 `m_Matrices` | 材质本身没存过矩阵 |
+| 托管字符串 | `05_strings/strings.tsv` 里搜 `worldToOrigin` / `hlslcc` / `ToOrigin` 全部为空；`_orginTransform`（游戏自己的拼写错误）倒是在 | 没人按名字找过它 |
+| 引擎 API | `UnityEngine.MaterialPropertyBlock` 在本包里只有 `SetFloat / SetVector / SetTexture / SetVectorArray`，**没有 SetMatrix**；`UnityEngine.Material.SetMatrix` 存在但游戏侧 0 处调用；全局矩阵设置器（`SetGlobalMatrix`）在元数据里**整个不存在**，只有 UI 特效用了 `CommandBuffer.SetGlobalVector` | 原生侧没有任何一条路能写 4×4 |
+| 写入方 | 模型材质的每帧写入是 `MitakePrefabEntity.MaterialModifier.Update` → `Renderer.GetPropertyBlock` → `ShaderProperty.Apply(MaterialPropertyBlock)`；全工程 19 处 `SetFloat` + 13 处 `SetVector`，`SetVectorArray / SetColor / SetTexture / SetMatrix` 都是 0；`ShaderProperty.PropertyType` 枚举只有 Float / UV / ColorUV / LayerUV / OverrideScaleColorUV / SeparateColorUV / GroundEffectMaskUV / DisplacementUV / MaskU / NegateFloat / BillboardScale | 数据驱动的属性名也只会落到 `_X` / `_XU` / `_XV` / `_X_ST` 这类 float / vec4 槽上 |
+
+结论：**原游戏里 `_worldToOrigin` 恒为全 0 矩阵**，于是原点空间高度恒 0：`if (vs_TEXCOORD5.y < 0) discard;` 永远不成立（死代码），遮罩的高度淡出 `((y*100-BottomLine)/(TopLine-BottomLine))` 恒为满值（整只模型都吃 `_GroundEffectCol`）。也就是说 `'origin'` 是我们自己的重建（好看、贴近建模意图），`'off'` 才是游戏实际行为——两者都已可用，默认仍取 `'origin'`，理由和视觉后果写在 `GroundCutPolicy` 的注释里。
+
+还留着：**B 切口抗锯齿**（`discard` 是片元级的，MSAA 不管用；要么抬高像素比，要么把 discard 换成覆盖率渐变）。

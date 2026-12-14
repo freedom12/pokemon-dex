@@ -1,7 +1,7 @@
 // 模型事实的单测：动作表、默认动作、表情通道、地面剪切 —— 都只读 ModelData，不依赖 three
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { GROUND_CUT_SHADER, readModelFacts } from '../modelFacts'
+import { GROUND_CUT_SHADER, cutsAtGround, readModelFacts } from '../modelFacts'
 import type { AnimationData, MaterialData, ModelData } from '../types/model'
 
 const animation = (name: string, state: string, duration: number, loop: boolean): AnimationData => ({
@@ -114,7 +114,13 @@ test('表情通道：权重还留着的层不是表情；每个图案是一个 1
   assert.deepEqual(readModelFacts(alwaysOn).expressions, [])
 })
 
-test('地面剪切：材质里出现 MT/GroundEffect1st 才算', () => {
+test('地面剪切：逐材质判断 MT/GroundEffect1st，模型级只做汇总', () => {
   assert.equal(readModelFacts(model()).cutAtGround, false)
-  assert.equal(readModelFacts(model({ materials: [material(GROUND_CUT_SHADER)] })).cutAtGround, true)
+  assert.deepEqual(readModelFacts(model()).cutMaterials, [false])
+  const mixed = model({ materials: [material(GROUND_CUT_SHADER), material('MT/Standard1st')] })
+  assert.deepEqual(readModelFacts(mixed).cutMaterials, [true, false], '按材质序号给')
+  assert.equal(readModelFacts(mixed).cutAtGround, true, '有一个会切就算')
+  assert.equal(cutsAtGround(material(GROUND_CUT_SHADER)), true)
+  assert.equal(cutsAtGround(material('MT/Standard1st')), false)
+  assert.equal(cutsAtGround(null), false)
 })

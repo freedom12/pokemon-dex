@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import type { AnimationData, AnimationEventData, MeshData, ModelData, SubmeshData } from '../types/model'
 import { ATTRIBUTE } from '../vertexAttributes'
+import { cutsAtGround } from '../modelFacts'
 import type { DrawPart, PartUploadState } from './drawPart'
 import type { PropertyBlock } from './propertyBlock'
 import { applyShaderProperty } from './shaderProperty'
@@ -73,6 +74,8 @@ interface LoopLayer {
 
 const ONE_KEY = new Float32Array([0])
 const IDENT = new THREE.Matrix4()
+/** 量一次包围盒时，一只网格最多取多少个顶点（子网格之间平均分） */
+const MEASURE_SAMPLES = 2000
 /** 每个 three 动作对应的模型数据：事件从这里取（动作表、默认动作那些查询在 modelFacts.ts） */
 const clipSource = new WeakMap<THREE.AnimationClip, AnimationData>()
 
@@ -158,6 +161,12 @@ export class ModelAnimationController {
   readonly meshes: RuntimeMesh[]
   readonly clips: THREE.AnimationClip[]
   readonly mixer: THREE.AnimationMixer
+  /**
+   * Whether geometry below the model's origin counts as visible while measuring: `MT/GroundEffect1st` discards it,
+   * so it must not frame the model. Matches how the viewer draws (`GroundCutPolicy`): with the cut off, the
+   * geometry is really there and the extent has to include it.
+   */
+  readonly applyGroundCut: boolean
 
   private readonly filteredClips = new Map<number, THREE.AnimationClip>()
   private readonly expressions = new Map<number, ExpressionSelection>()
@@ -199,12 +208,14 @@ export class ModelAnimationController {
     nodes: THREE.Bone[],
     meshes: RuntimeMesh[],
     clips: THREE.AnimationClip[],
+    options: { applyGroundCut?: boolean } = {},
   ) {
     this.model = model
     this.root = root
     this.nodes = nodes
     this.meshes = meshes
     this.clips = clips
+    this.applyGroundCut = options.applyGroundCut ?? true
     this.mixer = new THREE.AnimationMixer(root)
     for (const node of nodes) this.nodeByUuid.set(node.uuid, node)
     // mesh visibility, eye and mouth cells, scrolling patterns: a state, not a pose
@@ -658,25 +669,54 @@ export class ModelAnimationController {
     const anyVisible = this.meshes.some((m) => m.group.visible)
     for (const m of this.meshes) {
       if (!m.group.visible && anyVisible) continue
-      const geo = m.parts[0]?.geometry
-      const position = geo?.getAttribute(ATTRIBUTE.position)
-      if (!geo || !position) continue
-      const positions = position.array
-      const count = positions.length / 3
-      const step = Math.max(1, Math.floor(count / 2000))
-      const skinIndex = m.skin && m.boneData ? geo.getAttribute(ATTRIBUTE.skinIndex) : null
-      const skinWeight = m.skin && m.boneData ? geo.getAttribute(ATTRIBUTE.skinWeight) : null
+      this.expandByMesh(box, m)
+    }
+    return box
+  }
+
+  /**
+   * One mesh's visible extent, per submesh: a submesh drawn by a cutting material is clamped at the origin plane
+   * (the game discards everything below it), the others are measured as they are. Per submesh and not per mesh,
+   * because a model can carry both — a ground decal that cuts and a body that does not.
+   */
+  private expandByMesh(box: THREE.Box3, m: RuntimeMesh): void {
+    // 每个子网格一份几何体（它的所有 pass 共用一份，见 modelRuntime 的 mountModel）：按几何体去重
+    const seen = new Set<THREE.BufferGeometry>()
+    const submeshes: { geometry: THREE.BufferGeometry; position: THREE.BufferAttribute; cut: boolean }[] = []
+    for (const part of m.parts) {
+      const { geometry } = part
+      if (seen.has(geometry)) continue
+      seen.add(geometry)
+      const position = geometry.getAttribute(ATTRIBUTE.position) as THREE.BufferAttribute | undefined
+      if (!position) continue
+      const material = (part.userData as Partial<RuntimeMeshPartUserData> | undefined)?.submesh?.material
+      const cut =
+        this.applyGroundCut && material !== undefined && cutsAtGround(this.model.materials[material] ?? null)
+      submeshes.push({ geometry, position, cut })
+    }
+    if (!submeshes.length) return
+
+    // 一只网格总共取这么多个顶点，平均分给它的子网格
+    const budget = Math.max(1, Math.floor(MEASURE_SAMPLES / submeshes.length))
+    const nodeMatrix = m.md.node >= 0 ? this.nodes[m.md.node].matrixWorld : IDENT
+    for (const { geometry, position, cut } of submeshes) {
+      const skinIndex = m.skin && m.boneData ? geometry.getAttribute(ATTRIBUTE.skinIndex) : null
+      const skinWeight = m.skin && m.boneData ? geometry.getAttribute(ATTRIBUTE.skinWeight) : null
       const skinned = !!m.skin && !!m.boneData && !!skinIndex && !!skinWeight
-      const nodeMatrix = m.md.node >= 0 ? this.nodes[m.md.node].matrixWorld : IDENT
+      // 有索引就按这个子网格自己的顶点取：同一份顶点缓冲被几个子网格共用，不按索引会把别人的顶点算进来
+      const index = geometry.index
+      const count = index ? index.count : position.count
+      const step = Math.max(1, Math.floor(count / budget))
 
       for (let i = 0; i < count; i += step) {
-        const v = this.boundsPoint.fromArray(positions, i * 3)
+        const vertex = index ? Number(index.array[i]) : i
+        const v = this.boundsPoint.fromArray(position.array, vertex * 3)
         if (skinned && skinIndex && skinWeight && m.boneData) {
           const out = this.boundsSkinned.set(0, 0, 0)
           for (let k = 0; k < 4; k++) {
-            const w = skinWeight.array[i * 4 + k]
+            const w = skinWeight.array[vertex * 4 + k]
             if (!w) continue
-            const bone = skinIndex.array[i * 4 + k]
+            const bone = skinIndex.array[vertex * 4 + k]
             this.boundsWeighted
               .copy(v)
               .applyMatrix4(this.boundsMatrix.fromArray(m.boneData, bone * 16))
@@ -687,10 +727,11 @@ export class ModelAnimationController {
         } else {
           v.applyMatrix4(nodeMatrix)
         }
+        // 被地面切掉的顶点在原点平面以下看不见：量到平面上为止
+        if (cut && v.y < 0) v.y = 0
         box.expandByPoint(v)
       }
     }
-    return box
   }
 
   /**

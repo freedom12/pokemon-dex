@@ -1,5 +1,4 @@
 node_modules/
 .vscode/
-web/scripts/cache/
-web/out/
 unpack/
+.tmp/

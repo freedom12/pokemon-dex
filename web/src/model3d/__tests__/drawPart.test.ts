@@ -150,3 +150,30 @@ test('可见性：有祖先被藏起来就不画；协议挂在网格上，谁�
   assert.equal(drawPartOf(mesh), part, '从网格上问得到协议')
   assert.equal(drawPartOf(new THREE.Object3D()), null, '不是模型网格就没有')
 })
+
+test('地面切：默认把原点节点喂给 _worldToOrigin；关掉时留全 0 矩阵（原游戏就是这样）', () => {
+  const light = new SceneLight()
+  const defaults = createDefaultTextures()
+  const upload = (groundCut?: 'origin' | 'off') => {
+    const mesh = makeMesh(UNIFORMS)
+    mesh.userData = {
+      skinned: false,
+      node: new THREE.Object3D(),
+      boneTex: null,
+      block: new PropertyBlock(),
+    } satisfies PartUploadState
+    // 原点节点抬到 2 米：切面就在模型自己脚下 2 米处
+    const originNode = new THREE.Bone()
+    originNode.position.set(0, 2, 0)
+    originNode.updateMatrixWorld(true)
+    const part = createDrawPart({ mesh, originNode, env: { light, defaults }, groundCut })
+    part.upload(renderer, makeCamera())
+    return U(mesh, 'hlslcc_mtx4x4_worldToOrigin') as THREE.Matrix4
+  }
+
+  const origin = upload()
+  assert.ok(Math.abs(origin.elements[13] + 2) < 1e-9, '原点空间的 y 平移 = 原点节点高度的相反数')
+
+  const off = upload('off')
+  assert.deepEqual(off.elements, new Array(16).fill(0), '关掉时是全 0 矩阵：原点空间高度恒 0，什么都不会被切')
+})

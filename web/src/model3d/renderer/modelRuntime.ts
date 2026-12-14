@@ -10,7 +10,7 @@
 
 import * as THREE from 'three'
 import type { BuiltModel, MeshData, ModelData, PreparedShader, ShaderVariantKey, TextureInfo } from '../types/model'
-import type { ModelTextureInfo } from '../types/viewer'
+import type { GroundCutPolicy, ModelTextureInfo } from '../types/viewer'
 import { readModelFacts, type ModelFacts } from '../modelFacts'
 import { ATTRIBUTE } from '../vertexAttributes'
 import {
@@ -157,13 +157,23 @@ function createSkin(md: MeshData, nodes: THREE.Bone[]): RuntimeMesh['skin'] {
     : null
 }
 
+/** 挂一个模型时要决定的绘制策略；缺省全按原游戏（见 `GroundCutPolicy`） */
+export interface MountModelOptions {
+  /**
+   * 地面切（`MT/GroundEffect1st` 的 `hlslcc_mtx4x4_worldToOrigin`）怎么喂：`origin` 喂原点节点（切面在模型自己的
+   * 地面上），`off` 保持全 0（原游戏的实际行为，什么都不切）。量包围盒跟着它走。
+   */
+  groundCut?: GroundCutPolicy
+}
+
 /**
  * Puts a built model into a form three can draw: its skeleton, textures, materials, meshes, clips and animation
  * controller, under one root at the origin. Nothing is played and no extent is measured — the scene does both
  * through `anim` — and the model is in no scene until the scene adds `root`.
  */
-export function mountModel(built: BuiltModel, env: ModelEnvironment): MountedModel {
+export function mountModel(built: BuiltModel, env: ModelEnvironment, options: MountModelOptions = {}): MountedModel {
   const { model, bin } = built
+  const groundCut = options.groundCut ?? 'origin'
   const u32 = (o: number, l: number) => new Uint32Array(bin, o, l / 4)
   const u16 = (o: number, l: number) => new Uint16Array(bin, o, l / 2)
   const disposables: Disposable[] = []
@@ -267,7 +277,7 @@ export function mountModel(built: BuiltModel, env: ModelEnvironment): MountedMod
         mesh.frustumCulled = false
         mesh.renderOrder = matUd.queue * 10 + pi
         // 绘制协议：主通道和增强渲染的替身网格都调同一个 part.upload
-        const part = createDrawPart({ mesh, originNode, env })
+        const part = createDrawPart({ mesh, originNode, env, groundCut })
         const partUd: RuntimeMeshPartUserData = {
           skinned: !!skin,
           node: nodes[md.node],
@@ -303,7 +313,9 @@ export function mountModel(built: BuiltModel, env: ModelEnvironment): MountedMod
   })
 
   const clips = model.animations.map((a) => buildThreeClip(a, bin, nodes))
-  const anim = new ModelAnimationController(model, root, nodes, meshes, clips)
+  const anim = new ModelAnimationController(model, root, nodes, meshes, clips, {
+    applyGroundCut: groundCut !== 'off',
+  })
   const priority = new RenderPriority(model.clusters, nodes)
 
   return {
@@ -357,6 +369,8 @@ export interface MountIntoOptions {
   playDefaultClip?: boolean
   /** 整个模型的缩放（超极巨化的模型在数据里只有实际大小的十分之一） */
   scale?: number
+  /** 地面切怎么喂（见 `GroundCutPolicy`）；缺省 `origin`，与原游戏查看器一直以来的样子一致 */
+  groundCut?: GroundCutPolicy
   /** 进画面前先把贴图与着色器交给 GPU；给了才做，而且要在挂进场景之后 */
   preload?: { renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.Camera }
 }
@@ -366,7 +380,7 @@ export interface MountIntoOptions {
  * 查看器、大小对比的队伍、地上的精灵球都走这里，于是这个顺序只有一份。
  */
 export function mountInto(options: MountIntoOptions): MountedModel {
-  const model = mountModel(options.built, options.env)
+  const model = mountModel(options.built, options.env, { groundCut: options.groundCut })
   if (options.visibilityGroup !== undefined) model.anim.visibilityGroupIndex = options.visibilityGroup
   if (options.playDefaultClip !== false) model.anim.playClip(model.facts.defaultClip)
   if (options.scale !== undefined) model.root.scale.setScalar(options.scale)
@@ -412,13 +426,35 @@ export interface PoseRig {
 /**
  * The model's skeleton, clips and skins with none of what draws them: what the animation controller needs to
  * evaluate a pose and `measureBounds` to measure it. For where there is no renderer — a worker measuring a model
- * before it is shown. The vertices are the same views of the model's data the drawn model reads.
+ * before it is shown. The vertices are the same views of the model's data the drawn model reads, split per
+ * submesh the way `mountModel` splits them: `measureBounds` measures a submesh at a time to know which parts the
+ * ground cut hides, and it must come out the same here as on screen.
  */
-export function createPoseRig(built: BuiltModel): PoseRig {
+export function createPoseRig(built: BuiltModel, options: MountModelOptions = {}): PoseRig {
   const { model, bin } = built
   const { root, nodes } = createSkeleton(model)
+  const u32 = (o: number, l: number) => new Uint32Array(bin, o, l / 4)
+  const u16 = (o: number, l: number) => new Uint16Array(bin, o, l / 2)
   const meshes: RuntimeMesh[] = model.meshes.map((md) => {
     const skin = createSkin(md, nodes)
+    const attributes = createMeshGeometry(md, bin)
+    /** 一个子网格的几何体：共用的顶点 + 它自己的索引（挂上 `submesh`，量包围盒靠它认出会不会被切） */
+    const parts = md.submeshes.length
+      ? md.submeshes.map((submesh) => {
+          // 顶点属性直接共用（不 clone：clone 会把顶点数组整份复制一遍）
+          const geometry = new THREE.BufferGeometry()
+          for (const k of Object.keys(attributes.attributes)) geometry.setAttribute(k, attributes.getAttribute(k))
+          geometry.setIndex(
+            new THREE.BufferAttribute(
+              submesh.indexType === 'u16'
+                ? u16(submesh.index[0], submesh.index[1])
+                : u32(submesh.index[0], submesh.index[1]),
+              1,
+            ),
+          )
+          return { geometry, userData: { submesh } } as unknown as UnityMesh
+        })
+      : [{ geometry: attributes, userData: {} } as unknown as UnityMesh]
     return {
       md,
       group: new THREE.Group(),
@@ -426,7 +462,7 @@ export function createPoseRig(built: BuiltModel): PoseRig {
       // the bone matrices go in here, and the bounds read them back; nothing uploads them
       boneData: skin ? new Float32Array(skin.bones.length * 16) : null,
       boneTex: skin ? ({ needsUpdate: false } as unknown as THREE.DataTexture) : null,
-      parts: [{ geometry: createMeshGeometry(md, bin) } as unknown as UnityMesh],
+      parts,
       blocks: new Map<number, PropertyBlock>(),
       sort: { anchor: root, center: new THREE.Vector3(), dist: 0 },
       userVisible: true,
@@ -437,7 +473,9 @@ export function createPoseRig(built: BuiltModel): PoseRig {
   return {
     root,
     nodes,
-    anim: new ModelAnimationController(model, root, nodes, meshes, clips),
+    anim: new ModelAnimationController(model, root, nodes, meshes, clips, {
+      applyGroundCut: (options.groundCut ?? 'origin') !== 'off',
+    }),
     facts: readModelFacts(model),
   }
 }

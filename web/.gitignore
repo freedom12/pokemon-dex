@@ -25,3 +25,5 @@ out
 *.sw?
 
 .tmp/
+scripts/cache/
+out/

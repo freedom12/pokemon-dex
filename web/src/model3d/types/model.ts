@@ -113,6 +113,12 @@ export interface MaterialData {
   floats: Record<string, number>
   colors: Record<string, [number, number, number, number]>
   textures: Record<string, MaterialTexSlot>
+  /**
+   * Material matrix properties (`Material.SetMatrix`), 9 or 16 numbers each in row-major order, as Unity writes
+   * them. None of the shipped models carries one — this Unity's `m_SavedProperties` has no `m_Matrices` — so this
+   * stays absent unless a future bundle says otherwise; when it does, the value is bound instead of silently lost.
+   */
+  matrices?: Record<string, number[]>
   passes: MaterialPassData[]
 }
 

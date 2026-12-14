@@ -44,6 +44,33 @@ export type ModelViewPreset = 'front' | 'side' | 'top'
 /** The default view or one of the standard views */
 export type ModelViewKey = ModelViewPreset | 'default'
 
+/**
+ * How the viewer treats the game's ground cut. `MT/GroundEffect1st` discards every fragment below the model's
+ * origin in the origin space of `hlslcc_mtx4x4_worldToOrigin` (a "ground effect" body that means to hide whatever
+ * sinks below the ground: Mega Gengar's idle goes half a metre under it).
+ *
+ * The game never writes that matrix, and in this build it could not: `UnityEngine.MaterialPropertyBlock` has only
+ * float / vector / texture setters (no matrix one), the model code (`MitakePrefabEntity.MaterialModifier` →
+ * `ShaderProperty.Apply`) writes nothing but `SetFloat` / `SetVector`, and no decompiled game method calls
+ * `Material.SetMatrix` or any global-matrix setter at all (the metadata has none). The name is in no managed string,
+ * in no material (`m_Matrices` is absent from the bundles) and not in the shader's `Properties` either — its
+ * reflection slot `_worldToOrigin` sits with the vertex globals, which only the engine fills, and it does not know
+ * the name. So in Pokémon HOME the uniform stays a zero matrix: the origin-space height is 0 everywhere, `y < 0`
+ * never holds, and nothing is ever discarded. The cut, and the mask's height falloff with it, are dead code there.
+ *
+ * - `origin`: feed the origin node's inverse, so the cut lands where the model's own floor is (the shader's intent;
+ *   what the viewer has always done, and what gives Mega Gengar its flat bottom in the idle). This is the viewer's
+ *   own reconstruction, not what the game does.
+ * - `off`: leave the uniform at zero, as the shipped game does: nothing is cut, and the model shows everything it has
+ *
+ * The same matrix carries the origin-space height that `MT/GroundEffect1st` fades its screen-space ground mask with
+ * (`_BottomLine`/`_TopLine` in centimetres above the origin). So the two go together: with the matrix at zero the
+ * height is 0 everywhere, the fade evaluates to its full strength, and the whole body takes the ground-effect colour
+ * — Mega Gengar turns magenta from head to toe instead of only below the waist. `off` is for comparing against the
+ * game, not for removing the cut alone.
+ */
+export type GroundCutPolicy = 'origin' | 'off'
+
 /** 增强渲染的开关与强度。缺省值在 `enhance/enhancedRender.ts`（`DEFAULT_ENHANCED_RENDER_SETTINGS`） */
 export interface EnhancedRenderSettings {
   /** 增强渲染；关闭时模型按原版着色器绘制 */
@@ -119,6 +146,11 @@ export interface ViewerEngineOptions {
   viewDirection?: [number, number, number]
   /** 默认相机如何给模型取景，缺省为 fit（原游戏查看器的取景） */
   scaleMode?: ModelScaleMode
+  /**
+   * 地面切怎么喂，缺省为 `origin`（见 `GroundCutPolicy`）。它同时决定量包围盒时要不要把原点以下当作看不见：
+   * 切掉的部分不该撑大取景范围，`off` 时那些部分会真的画出来，就要算进去。
+   */
+  groundCut?: GroundCutPolicy
   /** 是否自动旋转 */
   autoRotate?: boolean
   /** 初始光照参数 */

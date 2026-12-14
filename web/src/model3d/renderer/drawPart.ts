@@ -14,6 +14,7 @@ import * as THREE from 'three'
 import type { DefaultTextures } from './materialFactory'
 import type { PropertyBlock } from './propertyBlock'
 import type { SceneLight } from './sceneLight'
+import type { GroundCutPolicy } from '../types/viewer'
 
 type UnityMesh = THREE.Mesh<THREE.BufferGeometry, THREE.RawShaderMaterial>
 
@@ -58,6 +59,8 @@ export function drawPartOf(object: THREE.Object3D): DrawPart | null {
 }
 
 const IDENTITY = new THREE.Matrix4()
+/** 原游戏留给 `hlslcc_mtx4x4_worldToOrigin` 的就是这个：全 0 矩阵（它从没写过这个 uniform） */
+const ZERO_MATRIX = new THREE.Matrix4().set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
 function setMatUniform(uniform: THREE.IUniform<unknown> | undefined, matrix: THREE.Matrix4): void {
   if (!uniform) return
@@ -79,8 +82,15 @@ export function createDrawPart(options: {
   /** `_worldToOrigin` 取的这个节点；没有时用单位矩阵 */
   originNode: THREE.Bone | null
   env: DrawEnvironment
+  /**
+   * `_worldToOrigin` 怎么喂（见 `GroundCutPolicy`）：`origin` 用原点节点的逆矩阵（切面落在模型自己的地面上，
+   * 游戏里这句 discard 的本意）；`off` 保持全 0 矩阵 —— 原游戏实际就是这样，于是原点空间高度恒为 0，
+   * `y < 0` 永远不成立，什么都不会被切掉。
+   */
+  groundCut?: GroundCutPolicy
 }): DrawPart {
   const { mesh, originNode, env } = options
+  const groundCut = options.groundCut ?? 'origin'
   const state = () => mesh.userData as PartUploadState
   // 一次上传用的临时矩阵；每个都写完就立刻被 shader 读到
   const tmpM = new THREE.Matrix4()
@@ -118,7 +128,7 @@ export function createDrawPart(options: {
       if (u.hlslcc_mtx4x4_worldToOrigin) {
         setMatUniform(
           u.hlslcc_mtx4x4_worldToOrigin,
-          originNode ? tmpOrig.copy(originNode.matrixWorld).invert() : IDENTITY,
+          groundCut === 'off' ? ZERO_MATRIX : originNode ? tmpOrig.copy(originNode.matrixWorld).invert() : IDENTITY,
         )
       }
       if (u._WorldSpaceCameraPos) (u._WorldSpaceCameraPos.value as THREE.Vector3).copy(camera.position)
