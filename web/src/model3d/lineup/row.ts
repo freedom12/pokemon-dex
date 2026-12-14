@@ -167,7 +167,7 @@ export class Row {
   }
 
   /** 每只在队伍里的站位（模型原点的位置）；还没排到的给 null */
-  centres(): (number | null)[] {
+  origins(): (number | null)[] {
     return this.stops.map((stop) => stop.slot?.origin ?? null)
   }
 
@@ -402,13 +402,19 @@ export class Row {
     }
   }
 
-  /** 画面的宽高比变了：装得下一只要多高的画面也跟着变 */
+  /**
+   * 画面的宽高比变了：装得下一只要多高的画面、相邻两只之间的空地都会跟着变，所以 frame 和站位都要按新比例重算。
+   * 已经挂上的模型不动，重排后重新写到新位置上
+   */
   setAspect(aspect: number): void {
+    if (aspect === this.aspect) return
     this.aspect = aspect
+    // 之前的站位是按旧比例算的：清掉，重新从当前的锚点排开
     for (const stop of this.stops) {
-      if (stop.extent) stop.frame = modelFrame(stop.extent, aspect, this.floorDepth, baseOf(stop.entry))
+      this.reframe(stop)
+      stop.slot = null
     }
-    this.position()
+    this.place()
     this.onChange()
   }
 
@@ -420,7 +426,12 @@ export class Row {
     const scale = stop.entry.gigantamax ? GIGANTAMAX_SCALE : 1
     stop.extent = scaleExtent(idle, roar, scale)
     stop.scale = scale
-    stop.frame = modelFrame(stop.extent, this.aspect, this.floorDepth, baseOf(stop.entry))
+    this.reframe(stop)
+  }
+
+  /** 按当前的宽高比，从量好的范围算它在队伍里占的位置和装下它要的画面 */
+  private reframe(stop: Stop): void {
+    if (stop.extent) stop.frame = modelFrame(stop.extent, this.aspect, this.floorDepth, baseOf(stop.entry))
   }
 
   private request(stop: Stop | undefined): void {
@@ -469,7 +480,7 @@ export class Row {
     if (placed?.first !== now?.first || placed?.last !== now?.last) this.onChange()
   }
 
-  /** 把量过大小的那一些排进队伍；模型是新挂上的，位置要重新写 */
+  /** 按当前的 frame 和锚点重排队伍（新挂上的模型补进来，或宽高比变了整体重排），并把挂着的模型写到新位置 */
   private place(): void {
     this.placed = layout(this.stops, this.anchor, this.aspect)
     if (this.placed) this.position()

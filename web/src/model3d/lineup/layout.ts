@@ -60,14 +60,14 @@ function besideOf(slot: Slot, frame: ModelFrame | null, dir: 1 | -1): Beside {
  * 返回排好的那一段（一只都排不了时为 null）。`aspect` 是画面的宽高比：装得下一只要多高的画面跟着它变
  */
 export function layout(stops: Placeable[], anchor: number, aspect: number): Placed | null {
-  const at = stops[anchor]
-  if (at && !at.slot) {
-    if (at.frame) at.slot = slotOf(at.frame, 0)
-    else if (at.failed) at.slot = { ...NOWHERE }
+  const anchorStop = stops[anchor]
+  if (anchorStop && !anchorStop.slot) {
+    if (anchorStop.frame) anchorStop.slot = slotOf(anchorStop.frame, 0)
+    else if (anchorStop.failed) anchorStop.slot = { ...NOWHERE }
   }
-  if (!at?.slot) return null
+  if (!anchorStop?.slot) return null
   for (const dir of [1, -1] as const) {
-    let beside = besideOf(at.slot, at.frame, dir)
+    let beside = besideOf(anchorStop.slot, anchorStop.frame, dir)
     for (let i = anchor + dir; i >= 0 && i < stops.length; i += dir) {
       const stop = stops[i]
       if (stop.slot) {

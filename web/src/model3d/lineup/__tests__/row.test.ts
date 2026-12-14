@@ -16,7 +16,7 @@ function emptyRow(): Row {
 }
 
 /**
- * 每只的中间位置：数字是排好的，null 是没构建好，'failed' 是构建失败。排好的都当作已经构建出来、挂在场景里，
+ * 每只的站位（模型原点）：数字是排好的，null 是没构建好，'failed' 是构建失败。排好的都当作已经构建出来、挂在场景里，
  * `unbuilt` 里的那几只除外（位置知道，模型还没构建出来）
  */
 function rowOf(centres: (number | null | 'failed')[], anchor = 0, unbuilt: number[] = []): Row {
@@ -44,7 +44,7 @@ function rowOf(centres: (number | null | 'failed')[], anchor = 0, unbuilt: numbe
   return row
 }
 
-test('正对着的那一只：中间在镜头左边（或正上）的里面最靠右的那一只，不多算一只', () => {
+test('正对着的那一只：站位在镜头左边（或正上）的里面最靠右的那一只，不多算一只', () => {
   const row = rowOf([-2, 0, 2, 5, 16], 2)
   assert.equal(row.facing(2.014, 2), 2)
   assert.equal(row.facing(1.9, 3), 1)
@@ -82,7 +82,7 @@ test('停线：排好的那一段的尽头，到了队尾是终点；线在镜�
   // 最后排好的 (8) 不是最后一只：画面的右缘不超出它
   assert.equal(row.limit(0, 16, 0, null), 9 - 8)
   assert.equal(row.limit(5, 16, 2, null), 5)
-  // 队尾：后面那两只都构建失败了，等于没有；终点还没算出来，先按最后一只的中间算
+  // 队尾：后面那两只都构建失败了，等于没有；终点还没算出来，先按最后一只的站位算
   const last = rowOf([0, 2, 8, 'failed', 'failed'], 0)
   assert.equal(last.limit(0, 16, 0, null), 8)
   assert.equal(last.limit(0, 16, 0, 17), 17)
@@ -164,6 +164,27 @@ test('摆模型：根（模型原点）站在整米的站位上，包围盒偏�
   row['position']()
   // 根就在整米的站位 0，不减包围盒中点；左右占位的不对称只体现在 slot 的边上
   assert.equal(placed[0], 0)
+})
+
+test('宽高比变了：frame 和整条队伍的站位都按新比例重排', () => {
+  // 一只很宽很扁的（画面窄的时候要按宽度退远）跟着一只普通大小
+  const wide: ModelBounds = { idle: box([-4, 0, -0.5], [4, 0.5, 0.5]), roar: null }
+  const row = emptyRow()
+  row.setAspect(2)
+  row.setEntries([entryOf(0, wide), entryOf(1, small)])
+  row.reset(0)
+  assert.equal(row.at(0)!.frame!.height, DEFAULT_HEIGHT)
+  assert.deepEqual(origins(row), [0, 6])
+
+  // 画面变窄：宽的那只要更高的画面才装得下，镜头退远，和下一只之间也要留出更多空地
+  row.setAspect(0.5)
+  assert.ok(row.at(0)!.frame!.height > DEFAULT_HEIGHT)
+  assert.deepEqual(origins(row), [0, 10])
+  assert.ok(row.at(1)!.slot!.left > row.at(0)!.slot!.right)
+
+  // 变回宽画面：站位也回到原来的整米
+  row.setAspect(2)
+  assert.deepEqual(origins(row), [0, 6])
 })
 
 test('没量的那一只挡着：它后面的即使量过也先不排', () => {

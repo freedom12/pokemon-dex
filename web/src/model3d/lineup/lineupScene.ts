@@ -1,6 +1,6 @@
 // ─── 大小对比的场景：宝可梦排成一排，镜头从左往右检阅过去 ──────────────────────
 //
-// 每只宝可梦按真实大小站在方格地面上，面朝镜头，沿着 x 轴从左到右排开，中间都落在整米上。镜头在它们面前向右
+// 每只宝可梦按真实大小站在方格地面上，面朝镜头，沿着 x 轴从左到右排开，根（模型原点）都落在整米上。镜头在它们面前向右
 // 检阅，走到哪一只的正中时它正好吼到一半，镜头不停。画面多高默认固定；过大的那些前后各留出一段空地，镜头只在
 // 空地里缓入缓出地退远、回来，走完的那一刻它刚到画面中线 —— 它在画面正中的整段时间里画面是定住的，前后的宝可梦
 // 过中线时也一样。跳转时镜头直接落在那一只的正中，它就在画面正中；之后接着往右检阅。
@@ -128,7 +128,7 @@ export class LineupScene {
     // 透明排序每帧按"场上挂着的模型"算距离：
     // Unity-style transparent draw sorting over every model of the row
     this.surface.trackModels(() => this.shownModels())
-    // 画面的宽高比变了：装得下一只宝可梦要的画面高度也跟着变
+    // 画面的宽高比变了：装得下一只宝可梦要的画面高度和相邻间距都跟着变，要重排站位
     this.surface.onResize(() => this.row.setAspect(this.camera.aspect))
     this.row.setAspect(this.camera.aspect)
     this.applyPose()
@@ -238,7 +238,7 @@ export class LineupScene {
   centreTimes(): (number | null)[] {
     const start = this.row.start
     if (start === null) return []
-    return this.row.centres().map((centre) => (centre === null ? null : this.track.secondsBetween(start, centre)))
+    return this.row.origins().map((origin) => (origin === null ? null : this.track.secondsBetween(start, origin)))
   }
 
   /** 上一只 / 下一只：滑到挨着的那一只的站位，它吼叫一声，镜头从那儿接着走 */
