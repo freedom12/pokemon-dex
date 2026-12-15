@@ -58,7 +58,8 @@
 队伍（`lineup/lineupScene`）都建在它上面。这里放的是"用游戏原版着色器画 Unity 模型"这件事本身要求的、
 漏掉不会报错只会让画面悄悄不对的东西：
 
-- Unity 的着色器在 GLES3 里自己编码 sRGB，所以 three 的色彩管理要关掉、输出用线性；
+- three 的色彩管理要关掉、`outputColorSpace` 保持 `LinearSRGBColorSpace`（不做转换）：游戏原版走 Gamma 色彩空间，
+  着色器直接输出显示值；增强材质的线性输出版在自己片元末尾编码 sRGB。见下面 `game-color-space`；
 - 火焰 / 烟雾的模板通道要 stencil，截图（`preserveDrawingBuffer`）也要用同一个上下文；
 - 透明部件按 Unity 的队列 + `RenderPriority` 算出的距离排序（`compareTransparent`），宿主要告诉它场上有谁；
 - 模型着色器的时钟（`_Time` 等）由场景推进，暂停时也照走；
@@ -66,6 +67,37 @@
 
 宿主只提供"这一帧要做什么"：`start(onFrame)` 之后每帧拿到 dt。导出视频那种自己按固定步长推的用法，用
 `setManual(true)` + `advance(dt, draw)`。
+
+---
+
+<a id="game-color-space"></a>
+
+## 游戏原版的色彩空间（Gamma）——大岩蛇口腔发白的根因
+
+官方 Android 包的 `PlayerSettings` 写着 `m_ActiveColorSpace = 0`（Gamma）。Unity 在 Gamma 色彩空间下：
+
+- 贴图采样不解码 sRGB：颜色贴图里的字节直接当 0–1 的显示值进着色器（`NoColorSpace`）；
+- 材质的颜色属性不做 sRGB→linear 转换，原样进 uniform；
+- 片元输出不再做 linear→sRGB 编码，写进帧缓冲的就是最终显示值（游戏 GLES3 源码里没有 `_lin2srgb` 那一步）。
+
+查看器以前把整个流水线当成 Linear：颜色贴图按 `SRGBColorSpace` 上传（采样时解码），材质颜色做 sRGB→linear，
+`shaderPatcher.encodeSrgbOutput` 在片元末尾补一次 linear→sRGB 编码。对普通表面这只是两种等价表示，但 `MT/Bump`
+的**加色顶光**是在非线性输出前直接加到颜色上的，两种表示不再等价：
+
+- 大岩蛇（`pm0095_00_00`）口腔内壁是子网格 4 / 材质 `BodyAVco02`。它的 UV 落在 `BodyA_col` 的纯黑区（存储值
+  15/255≈0.059），法线朝上（世界 `N.y≈0.67`），`_GlobalAntiGlare=1`。顶光
+  `0.5 · (1 − glare·min(lum,1)) · max(N.y,0) · 漫反射亮度` 这一项线性值约 `0.335`：
+  - 线性流水线：黑反照率先被解码成 0.0048，顶光 `0.335` 经 `_lin2srgb` 编成约 157/255，口腔被洗成中灰（实测
+    口腔像素 130–158，参考图 64–90）；
+  - 游戏 Gamma 流水线：黑反照率保留 0.059，顶光 `0.335` 不编码直接显示为约 86/255，与参考图一致（实测 68–96）；
+    身体其他部位没有额外阴影，颜色也与参考图相符（额头约 180，参考 185）。
+
+所以这不是模型、法线、贴图或实时阴影的问题：口腔本来就只有这块黑底向上、被加色顶光抬起来。修复放在原版
+渲染路径里（`modelRuntime.mountModel`）：每个 pass 默认只造 Gamma 版本材质（`ModelEnvironment.gammaShader`
+不补编码 + `gammaDefaults` + 原始贴图 + 材质颜色原值）。sRGB 解码版的颜色贴图与线性输出版材质**不预建**；
+`userData.linearSource` 存的是按需工厂，`EnhancedRender.build()` 第一次真正启用增强时才调用它，建好的材质与
+贴图随后进入模型的 `disposables`，从不启用增强的会话不付第二套材质的构建与显存。线性输出版**只给增强渲染克隆**：
+增强模式继续用原来的线性流水线、自己的阴影/高光/环境/遮蔽，观感与参数不变；原版不跑增强的任何通道。
 
 ---
 
@@ -260,7 +292,8 @@ Pokémon HOME 的模型查看器**从不测量模型**，只有主数据说了�
 2. 片元阶段的卡通光照：`L = max(1 - coef * (1 - saturate(N.L)), 0)`，Gen9 是 `saturate(1 - coef * N.L)`，
    `MT/Standard2nd` 是纯 `saturate(N.L)`；
 3. 片元阶段对发光遮罩的采样；
-4. 片元阶段输出前的那次 sRGB 编码（`shaderPatcher.encodeSrgbOutput` 加的那行）。
+4. 片元阶段输出前的那次 sRGB 编码（`shaderPatcher.encodeSrgbOutput` 加的那行）——只在线性输出版（增强克隆的
+   `linearSource`）里有；游戏原版的 Gamma 材质不编码。
 
 软阴影滤波是 `passShaders` 的 `SOFT_SHADOW`，插在片元阶段 `main` 前面；增强渲染里那些不是"打过补丁的 Unity
 阶段"的程序（接模型阴影的地面、环境光遮蔽）也在那个文件里。

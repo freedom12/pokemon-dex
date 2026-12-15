@@ -107,14 +107,20 @@ function stripVersionDirective(src: string): string {
   return src.replace(/^\s*#version[^\n]*\n/, '')
 }
 
-export function prepareShader(variant: ShaderVariantData): PreparedShader {
+/**
+ * `gamma`: 游戏在 Gamma 色彩空间下运行（PlayerSettings.m_ActiveColorSpace = 0）时原版着色器的编译结果 ——
+ * 贴图采样不做 sRGB→linear 解码、片元输出也不做 linear→sRGB 编码。缺省（不带 gamma）保持增强渲染使用的
+ * 线性输出流程：片元末尾补 `_lin2srgb`。见 docs/renderer.md#game-color-space。
+ */
+export function prepareShader(variant: ShaderVariantData, gamma = false): PreparedShader {
   const types: Record<string, UniformTypeInfo> = {}
   parseUniformTypes(variant.vs, types)
   parseUniformTypes(variant.fs, types)
+  const fragment = stripVersionDirective(variant.fs)
   return {
     ...variant,
     vs: fixMaskScroll(addCentroidVaryings(stripVersionDirective(injectSkinning(variant.vs)), 'out')),
-    fs: addCentroidVaryings(encodeSrgbOutput(stripVersionDirective(variant.fs)), 'in'),
+    fs: addCentroidVaryings(gamma ? fragment : encodeSrgbOutput(fragment), 'in'),
     types,
   }
 }

@@ -44,22 +44,41 @@ export { GROUND_CUT_SHADER } from '../modelFacts'
  */
 export class ModelEnvironment {
   readonly light = new SceneLight()
+  /** 线性输出流水线的兜底贴图（增强渲染克隆用） */
   readonly defaults: DefaultTextures = createDefaultTextures()
-  private readonly shaderCache = new Map<string, PreparedShader>()
+  /** 游戏 Gamma 色彩空间原版材质用的兜底贴图（灰色保持存储值，不解码 sRGB） */
+  readonly gammaDefaults: DefaultTextures = createDefaultTextures(true)
+  private readonly linearShaderCache = new Map<string, PreparedShader>()
+  private readonly gammaShaderCache = new Map<string, PreparedShader>()
 
-  /** The shader variant `key` as a three-ready program, for the models that draw with it */
-  shader(built: BuiltModel, key: ShaderVariantKey): PreparedShader | null {
-    const cached = this.shaderCache.get(key)
+  /** 线性输出版的着色器程序（片元末尾补 linear→sRGB 编码）：增强渲染克隆用 */
+  linearShader(built: BuiltModel, key: ShaderVariantKey): PreparedShader | null {
+    const cached = this.linearShaderCache.get(key)
     if (cached) return cached
     const variant = built.shaders.get(key)
     if (!variant) return null
     const prepared = prepareShader(variant)
-    this.shaderCache.set(key, prepared)
+    this.linearShaderCache.set(key, prepared)
+    return prepared
+  }
+
+  /**
+   * 同一个变体在游戏原版 Gamma 色彩空间下的程序：不补 `_lin2srgb`，贴图也传存储值。
+   * 只给默认网格材质用；增强渲染仍用 `linearShader()` 的版本再叠加它自己的补丁。
+   */
+  gammaShader(built: BuiltModel, key: ShaderVariantKey): PreparedShader | null {
+    const cached = this.gammaShaderCache.get(key)
+    if (cached) return cached
+    const variant = built.shaders.get(key)
+    if (!variant) return null
+    const prepared = prepareShader(variant, true)
+    this.gammaShaderCache.set(key, prepared)
     return prepared
   }
 
   dispose(): void {
     Object.values(this.defaults).forEach((t) => t.dispose())
+    Object.values(this.gammaDefaults).forEach((t) => t.dispose())
   }
 }
 
@@ -186,13 +205,17 @@ export function mountModel(built: BuiltModel, env: ModelEnvironment, options: Mo
       textureUses.set(s.tex.file, [...(textureUses.get(s.tex.file) ?? []), `${m.name}:${slot}`])
     }
   }
+  // 默认（原版）Gamma 材质用的贴图。非颜色贴图的采样方式两边一样，直接共用同一张；sRGB 颜色贴图的线性解码版
+  // 由 ensureLinearTextures() 在第一次启用增强时才建。
   const texMap = new Map<string, THREE.Texture>()
+  const gammaTexMap = new Map<string, THREE.Texture>()
   const textures: ModelTextureInfo[] = []
   for (const info of texInfos.values()) {
     const mem = built.textures.get(info.file)
     if (!mem) continue
-    const tex = createDataTextureFromBuffer(info, mem)
-    texMap.set(info.file, tex)
+    const tex = createDataTextureFromBuffer(info, mem, true)
+    gammaTexMap.set(info.file, tex)
+    if (!info.srgb) texMap.set(info.file, tex)
     disposables.push(tex)
     textures.push({
       name: info.name,
@@ -206,16 +229,42 @@ export function mountModel(built: BuiltModel, env: ModelEnvironment, options: Mo
       rgba: mem.rgba,
     })
   }
+  let linearTexturesReady = false
+  /** 按需建 sRGB 解码版的颜色贴图：从不启用增强的会话不会为原版付第二套贴图的显存 */
+  const ensureLinearTextures = (): void => {
+    if (linearTexturesReady) return
+    linearTexturesReady = true
+    for (const info of texInfos.values()) {
+      if (!info.srgb || texMap.has(info.file)) continue
+      const mem = built.textures.get(info.file)
+      if (!mem) continue
+      const tex = createDataTextureFromBuffer(info, mem)
+      texMap.set(info.file, tex)
+      disposables.push(tex)
+    }
+  }
 
   // materials
   const matPasses = model.materials.map((m, mi) => {
     const out: THREE.RawShaderMaterial[] = []
     m.passes.forEach((p, pi) => {
-      const sh = env.shader(built, p.shader)
+      // 默认（原版）材质按游戏的 Gamma 色彩空间画：贴图存储值直接进着色器，片元不做 linear→sRGB 编码。
+      // 同一 pass 的线性输出版按需构建，工厂挂在 userData.linearSource 上，只供增强渲染克隆（enhance/enhancedRender.ts）。
+      const sh = env.gammaShader(built, p.shader)
       if (!sh) return
-      const mat = buildUnityMaterial(m, p, sh, texMap, env.defaults, mi, pi)
+      const mat = buildUnityMaterial(m, p, sh, gammaTexMap, env.gammaDefaults, mi, pi, true)
       out.push(mat)
       disposables.push(mat)
+      let linear: THREE.RawShaderMaterial | null = null
+      ;(mat.userData as MaterialUserData).linearSource = () => {
+        if (linear) return linear
+        const linearShader = env.linearShader(built, p.shader)
+        if (!linearShader) return null
+        ensureLinearTextures()
+        linear = buildUnityMaterial(m, p, linearShader, texMap, env.defaults, mi, pi)
+        disposables.push(linear)
+        return linear
+      }
     })
     return out
   })

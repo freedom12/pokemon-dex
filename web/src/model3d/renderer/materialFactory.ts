@@ -30,12 +30,16 @@ export interface DefaultTextures {
   red: THREE.DataTexture
 }
 
-/** Creates Unity's built-in fallback textures (note: black has alpha = 0) */
-export function createDefaultTextures(): DefaultTextures {
+/**
+ * Creates Unity's built-in fallback textures (note: black has alpha = 0).
+ * `gamma` builds the set for the game's Gamma-space original materials: grey stays the raw 128 sentinel instead of
+ * being decoded from sRGB.
+ */
+export function createDefaultTextures(gamma = false): DefaultTextures {
   return {
     white: makeSolidTexture(255, 255, 255, 255),
     black: makeSolidTexture(0, 0, 0, 0),
-    gray: makeSolidTexture(128, 128, 128, 128, true),
+    gray: makeSolidTexture(128, 128, 128, 128, !gamma),
     bump: makeSolidTexture(128, 128, 255, 255),
     red: makeSolidTexture(255, 0, 0, 255),
   }
@@ -70,10 +74,12 @@ const WRAP_MODES: readonly THREE.Wrapping[] = [
 export function createDataTextureFromBuffer(
   info: TextureInfo,
   mem: DecodedTextureBuffer,
+  gamma = false,
 ): THREE.DataTexture {
   const t = new THREE.DataTexture(mem.rgba, mem.w, mem.h, THREE.RGBAFormat)
   t.flipY = false // ASTC rows are already in GL storage order
-  t.colorSpace = info.srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace
+  // gamma：游戏 Gamma 色彩空间下原版材质直接采样贴图的存储值（不把 sRGB 贴图解码成线性）
+  t.colorSpace = !gamma && info.srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace
   t.wrapS = WRAP_MODES[info.wrapU] ?? THREE.RepeatWrapping
   t.wrapT = WRAP_MODES[info.wrapV] ?? THREE.RepeatWrapping
   if (info.filter === 0) {
@@ -208,6 +214,8 @@ interface UniformContext {
   defs: Record<string, ShaderPropDef>
   texMap: Map<string, THREE.Texture>
   defaults: DefaultTextures
+  /** 游戏 Gamma 色彩空间的原版材质：材质颜色按存储值原样进着色器，不做 sRGB→linear 解码 */
+  gamma: boolean
 }
 
 /** 给出这个 uniform 的值；返回 undefined 表示"这一档管不了"，交给下一个 resolver */
@@ -249,14 +257,15 @@ const UNIFORM_RESOLVERS: readonly UniformResolver[] = [
     return new THREE.Vector4(1 / w, 1 / h, w, h)
   },
 
-  // 颜色：材质里设过的，或 shader 声明成颜色（type 0 / 1）的属性。type 0 是 sRGB，要转成线性再进着色器
-  ({ u, info, m, defs }) => {
+  // 颜色：材质里设过的，或 shader 声明成颜色（type 0 / 1）的属性。线性流水线里 type 0 是 sRGB，要转成线性再进着色器；
+  // Gamma 原版材质不做这一步
+  ({ u, info, m, defs, gamma }) => {
     const def = defs[u]
     if (!(u in m.colors) && !(def && (def.type === 0 || def.type === 1))) return undefined
     // 材质里设过就用材质的值，否则用 shader 声明的默认值（类型上两者必有一个）
     const raw = m.colors[u] ?? def?.value
     if (!raw) return undefined
-    const c = (def ? def.type === 0 : true)
+    const c = !gamma && (def ? def.type === 0 : true)
       ? [srgbToLinear(raw[0]), srgbToLinear(raw[1]), srgbToLinear(raw[2]), raw[3]]
       : raw
     return sizeVec(info.type, c)
@@ -282,6 +291,11 @@ export interface MaterialUserData {
   queue: number
   matIndex: number
   src: MaterialData
+  /**
+   * 按需构建线性输出版同款材质（贴图按 sRGB 解码、片元末尾补 `_lin2srgb`）——只给增强渲染克隆。
+   * 默认网格材质是游戏原版的 Gamma 版本；第一次真正启用增强时才调用，从不启用时不建、不上传第二套贴图。
+   */
+  linearSource?: () => THREE.RawShaderMaterial | null
 }
 
 export function buildUnityMaterial(
@@ -292,13 +306,14 @@ export function buildUnityMaterial(
   defaults: DefaultTextures,
   matIndex: number,
   passIndex: number,
+  gamma = false,
 ): THREE.RawShaderMaterial {
   const uniforms: Record<string, THREE.IUniform<unknown>> = {}
   const defs = sh.props || {}
 
   for (const [u, info] of Object.entries(sh.types)) {
     // 从左到右问一遍 resolver：第一个给出值的就是它
-    const ctx: UniformContext = { u, info, m, defs, texMap, defaults }
+    const ctx: UniformContext = { u, info, m, defs, texMap, defaults, gamma }
     let v: unknown = undefined
     for (const resolve of UNIFORM_RESOLVERS) {
       v = resolve(ctx)

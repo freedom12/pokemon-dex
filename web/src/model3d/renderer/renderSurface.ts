@@ -1,7 +1,7 @@
 // ─── 渲染表面：一个 canvas 上的渲染器、场景、循环，和它们的不变量 ───────────────────
 //
 // 单模型查看器和大小对比的队伍都建在它上面。"用游戏原版着色器画 Unity 模型"这件事要求的、漏掉不会报错只会
-// 让画面悄悄不对的东西（sRGB 编码、模板通道、透明排序、时钟、画布尺寸）都在这里；宿主只说"这一帧要做什么"。
+// 让画面悄悄不对的东西（色彩空间、模板通道、透明排序、时钟、画布尺寸）都在这里；宿主只说"这一帧要做什么"。
 // 见 docs/renderer.md#render-surface。
 
 import * as THREE from 'three'
@@ -49,7 +49,9 @@ export class RenderSurface {
     this.canvas = canvas
     this.container = canvas.parentElement ?? canvas
 
-    // Unity shaders already operate in linear space and encode sRGB at fragment exit
+    // The game runs in Gamma color space (PlayerSettings.m_ActiveColorSpace = 0): original materials read stored texture
+    // and material values and write display values directly, so three must not convert anything. The linear twins that
+    // enhanced rendering clones encode linear→sRGB themselves in their fragment stage (shaderPatcher).
     THREE.ColorManagement.enabled = false
 
     // Opaque WebGL2 back buffer with stencil (matches Unity swap chain and fire/smoke stencil passes)

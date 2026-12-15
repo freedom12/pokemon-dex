@@ -125,7 +125,10 @@ function shadeRatioOf(uniforms: Record<string, THREE.IUniform>): number | null {
 interface EnhancedPart {
   /** the part's draw protocol: its mesh, and what it uploads before a pass draws it */
   draw: DrawPart
-  original: UnityMaterial
+  /** 增强关闭时画回的游戏原版 Gamma 材质（也是按需构建线性版的钥匙） */
+  display: UnityMaterial
+  /** 线性输出流水线的同款材质：增强第一次真正启用时才调用，不从不用时不建 */
+  source: () => UnityMaterial | null
   /** null for a shader the patch does not hook into: the part keeps its original material */
   enhanced: UnityMaterial | null
   /** draws the part's depth into the shadow map; null for transparent parts and unpatched shaders */
@@ -342,7 +345,7 @@ export class EnhancedRender implements ViewerExtension {
         this.built = true
       }
       for (const part of this.parts) {
-        part.draw.object.material = this.settings.enabled && part.enhanced ? part.enhanced : part.original
+        part.draw.object.material = this.settings.enabled && part.enhanced ? part.enhanced : part.display
       }
       this.active = this.settings.enabled
       if (!this.active) this.groundShadow.visible = false
@@ -415,23 +418,34 @@ export class EnhancedRender implements ViewerExtension {
       if (!mesh.isMesh || !mesh.material?.isRawShaderMaterial) return
       // 只收模型网格：它们的绘制协议挂在 userData.part 上（drawPart.ts）
       const draw = drawPartOf(mesh)
-      if (draw) this.parts.push({ draw, original: mesh.material, enhanced: null, caster: null, depth: null })
+      if (draw) {
+        // 原版网格挂的是游戏 Gamma 材质；增强克隆用的线性输出版（sRGB 解码贴图 + 片元编码）先存工厂，
+        // 等 build() 真正需要时再取——这样增强模式的观感与参数不变，默认只用原版时不付第二套材质的开销。
+        const display = mesh.material
+        const source = (display.userData as MaterialUserData).linearSource ?? (() => display)
+        this.parts.push({ draw, display, source, enhanced: null, caster: null, depth: null })
+      }
     })
   }
 
   /** Gives every part its enhanced material and, where it can cast, its stand-ins; once per model */
   private build(): void {
-    const built = new Map<UnityMaterial, { material: UnityMaterial | null; surfaceVs: string; casterVs: string }>()
+    const built = new Map<
+      UnityMaterial,
+      { material: UnityMaterial | null; surfaceVs: string; casterVs: string; original: UnityMaterial }
+    >()
     const shades: number[] = []
     for (const part of this.parts) {
-      const { original } = part
-      if (!built.has(original)) {
-        built.set(original, this.createEnhanced(original))
+      let entry = built.get(part.display)
+      if (!entry) {
+        const original = part.source() ?? part.display
+        entry = { ...this.createEnhanced(original), original }
+        built.set(part.display, entry)
         // the shadow on the ground is as deep as the shading of the materials that cast it
-        const shade = built.get(original)!.material ? shadeRatioOf(original.uniforms) : null
+        const shade = entry.material ? shadeRatioOf(original.uniforms) : null
         if (shade !== null) shades.push(shade)
       }
-      const { material, surfaceVs, casterVs } = built.get(original)!
+      const { material, surfaceVs, casterVs, original } = entry
       part.enhanced = material
       if (!material) continue
       if ((original.userData as MaterialUserData).queue < TRANSPARENT_QUEUE) {
