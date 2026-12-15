@@ -128,6 +128,14 @@ Unity 的着色器从材质 uniform 里读相机矩阵、光源、时钟；蒙�
 一个场景里所有模型共用一个 `ModelEnvironment`：光源与时钟（`sceneLight` 的 `SceneLight`）、Unity 的内置贴图、
 准备好的着色器。单模型查看器和多模型的大小对比都建在这一层上，**模型的画法只有这一份**。
 
+### 默认光照方向（`sceneLight`）
+
+游戏的 `level0` 场景只有一个 Directional Light（白色、强度 1、`m_Intensity=1`，`_WorldSpaceLightPos0` 由它的朝向给出）：
+本地四元数 `(x=0.10938167, y=-0.87542611, z=0.40821788, w=0.23456976)`，也就是 Euler `(50°, 30°, 0°)`。
+灯光 forward 是 `(-0.3213938, -0.7660444, -0.5566704)`，指向光源的方向（着色器的 `_WorldSpaceLightPos0.xyz`）是
+`(0.3213938, 0.7660444, 0.5566704)`。按查看器的约定 `dir = (sin(az)cos(el), sin(el), cos(az)cos(el))` 换算为
+**方位角 30°、仰角 50°**；`DEFAULT_LIGHTING` 与 `SceneLight` 的初始方向都用这组值（以前是 35° / 40°，来自上游网页查看器）。
+
 <a id="uv-layout"></a>
 
 ### UV 布局（`slotUvTransform` / `readMeshUvEdges`）

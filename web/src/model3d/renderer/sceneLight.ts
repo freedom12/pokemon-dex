@@ -1,10 +1,21 @@
 import * as THREE from 'three'
 import type { LightingSettings } from '../types/viewer'
 
-/** The viewer's light without settings: the game's direction and shader globals; following the camera is opt-in */
+function aimLight(out: THREE.Vector3, azimuth: number, elevation: number): THREE.Vector3 {
+  const az = THREE.MathUtils.degToRad(azimuth)
+  const el = THREE.MathUtils.degToRad(elevation)
+  return out.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).normalize()
+}
+
+/**
+ * The viewer's light without settings: the game's direction and shader globals; following the camera is opt-in.
+ * Direction: the game's `level0` Directional Light (quaternion x=0.10938167, y=-0.87542611, z=0.40821788, w=0.23456976,
+ * i.e. Euler 50°, 30°, 0°). Unity's `_WorldSpaceLightPos0.xyz` points toward the light: its forward is
+ * (-0.3213938, -0.7660444, -0.5566704), so the direction is (0.3213938, 0.7660444, 0.5566704) = azimuth 30°, elevation 50°.
+ */
 export const DEFAULT_LIGHTING: LightingSettings = {
-  azimuth: 35,
-  elevation: 40,
+  azimuth: 30,
+  elevation: 50,
   coefficient: 0.5,
   // the game sets 1 (`<CoChangeLayer>d__109.Start`); at 0 MT/Bump adds its top light in full to already bright texels
   antiGlare: 1,
@@ -33,8 +44,8 @@ export interface ModelDrawState {
  */
 export class SceneLight implements ModelDrawState {
   /** Where the light is without the camera's turn: the model space the game lights its models in */
-  readonly localDir = new THREE.Vector3(0.5, 0.6, 0.6).normalize()
-  readonly worldDir = new THREE.Vector3(0.5, 0.6, 0.6).normalize()
+  readonly localDir = aimLight(new THREE.Vector3(), DEFAULT_LIGHTING.azimuth, DEFAULT_LIGHTING.elevation)
+  readonly worldDir = this.localDir.clone()
   readonly color = new THREE.Vector4(1, 1, 1, 1)
   lightCoefficient = DEFAULT_LIGHTING.coefficient
   antiGlare = DEFAULT_LIGHTING.antiGlare
@@ -43,9 +54,7 @@ export class SceneLight implements ModelDrawState {
 
   /** Takes a whole setting set; a scene that lets them be changed merges the patches into its own settings first */
   apply(settings: LightingSettings): void {
-    const az = THREE.MathUtils.degToRad(settings.azimuth)
-    const el = THREE.MathUtils.degToRad(settings.elevation)
-    this.localDir.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).normalize()
+    aimLight(this.localDir, settings.azimuth, settings.elevation)
     this.lightCoefficient = settings.coefficient
     this.antiGlare = settings.antiGlare
     this.followCamera = settings.followCamera

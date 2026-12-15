@@ -7,6 +7,7 @@ import type * as THREE from 'three'
 import type { AnimationItemInfo, BuildProblem, ExpressionChannelInfo } from './model'
 
 export interface LightingSettings {
+  /** Direction toward the light, in degrees: 0° azimuth is +Z (model front), 90° is +X; elevation is above the horizon. The game's viewer light is 30° / 50° */
   azimuth: number
   elevation: number
   /** Weight of the toon shadow in the game's shader (`_GlobalLightCoefficient`): 0 leaves the flat base colour, 1 gives unlit faces the full shadow tint. Not a brightness */
