@@ -9,24 +9,21 @@
 // （见 place），画面里的字才是方的。字的大小、离模型多远都按画面高度算，退远了它在画面里还是那么大。
 
 import * as THREE from 'three'
+import {
+  labelBlockFraction,
+  LABEL_CLEAR,
+  LABEL_FORM,
+  LABEL_FRONT_SHARE,
+  LABEL_HEIGHT,
+  LABEL_LEADING,
+  LABEL_MIN_FIT,
+  LABEL_NAME,
+  LABEL_NEAR,
+  LABEL_PAD_X,
+  LABEL_PAD_Y,
+} from './labelMetrics'
 import type { LineupEntry, Row, Stop } from './row'
 
-/** 名字的字在画面里多高，占画面高度的这么多；形态名和身高的字是它的几成 */
-const NAME = 0.03
-const FORM = 0.6
-const HEIGHT = 0.6
-const LEADING = 1.3
-/** 字的四周留多少，按名字的字高算 */
-const PAD_X = 0.25
-const PAD_Y = 0.08
-/** 名牌离镜头近的那条边，离模型的原点多远 */
-const NEAR = 0.4
-/** 名牌的另一头和模型之间留多少 */
-const CLEAR = 0.015
-/** 模型伸向镜头的那一段只算这么多：脚多半站在包围盒靠里的半截，探出去的多是头、叶子和尾巴 */
-const FRONT_SHARE = 0.5
-/** 放不下时，缩到原来的这么多还放得下才放 */
-const MIN_FIT = 0.45
 /** 出了画面这么多之后才收起名牌 */
 const OFF_SCREEN = 0.2
 const FADE_IN = 0.25
@@ -197,15 +194,15 @@ export class FloorLabel {
     const slot = stop.slot
     const frame = stop.frame
     if (!slot || !frame) return false
-    const near = frame.push + NEAR * view
+    const near = frame.push + LABEL_NEAR * view
     const height = plate.height * view
     // 离镜头越远，地上的同一段在画面里越矮：拉长这么多，整块名牌在画面里的高矮正好和宽窄相称
     const depth = ((camera.position.z - near) * height) / (camera.position.y - height / 2)
-    const front = Math.max(stop.extent?.max[2] ?? 0, 0) * FRONT_SHARE
+    const front = Math.max(stop.extent?.max[2] ?? 0, 0) * LABEL_FRONT_SHARE
     // 先把它伸向镜头的哪一截让出来，再从近的那条边往后退
-    const room = (NEAR - CLEAR) * view - front
+    const room = (LABEL_NEAR - LABEL_CLEAR) * view - front
     const fit = Math.min(1, room / depth, breadth / (plate.width * view))
-    if (fit < MIN_FIT) return false
+    if (fit < LABEL_MIN_FIT) return false
     // 名牌正对模型原点（根），不跟包围盒的中点走：尾巴偏到一边的宝可梦，字也还在身子正下方
     plate.mesh.position.set(slot.origin - shift, 0.001 * view, near - (depth * fit) / 2)
     plate.mesh.scale.set(plate.width * view * fit, depth * fit, 1)
@@ -218,12 +215,12 @@ export class FloorLabel {
     const canvas = document.createElement('canvas')
     const ctx = canvas.getContext('2d') as CanvasRenderingContext2D
     // 名牌离镜头近的那条边离镜头这么远：这儿的一个画布像素是多少米
-    const dist = camera.position.z - (stop.frame?.push ?? 0) - NEAR * view
+    const dist = camera.position.z - (stop.frame?.push ?? 0) - LABEL_NEAR * view
     const screen = this.buffer.height * SUPERSAMPLE
     const metre = (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / screen
-    const name = NAME * screen
-    const form = FORM * name
-    const height = HEIGHT * name
+    const name = LABEL_NAME * screen
+    const form = LABEL_FORM * name
+    const height = LABEL_HEIGHT * name
     const font = (px: number, weight: number): string => `${weight} ${px}px ${FONT}`
     const { name: who, gender, form: tail } = labelText(entry)
     // 名字那一行：宝可梦名字，后面跟 ♂/♀（有的话）
@@ -237,15 +234,15 @@ export class FloorLabel {
     const formWidth = ctx.measureText(tail).width
     ctx.font = heightFont
     const heightWidth = ctx.measureText(entry.height).width
-    const padX = name * PAD_X
-    const padY = name * PAD_Y
-    const nameLine = name * LEADING
+    const padX = name * LABEL_PAD_X
+    const padY = name * LABEL_PAD_Y
+    const nameLine = name * LABEL_LEADING
     // 有形态名就另起一行，身高照旧在最下面
-    const formLine = tail ? form * LEADING : 0
-    const heightLine = height * LEADING
+    const formLine = tail ? form * LABEL_LEADING : 0
+    const heightLine = height * LABEL_LEADING
     const rowWidth = Math.max(nameWidth, formWidth, heightWidth)
     const width = Math.ceil(rowWidth + padX * 2)
-    const block = Math.ceil(nameLine + formLine + heightLine + padY * 2)
+    const block = Math.ceil(labelBlockFraction(!!tail) * screen)
     plate.width = (width * metre) / view
     plate.height = (block * metre) / view
     canvas.width = width

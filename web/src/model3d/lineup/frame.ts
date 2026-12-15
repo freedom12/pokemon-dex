@@ -3,6 +3,7 @@
 // 模型的包围盒量好（bounds.ts / measureModel.ts）之后，装得下它要的画面多高、在队伍里占多宽、两只之间留多少空地，
 // 都由这里定：全是纯函数，不碰渲染器，也不管轨道（track.ts）怎么走。
 // 队伍里的站位对齐的是模型原点（根）；包围盒相对原点的左右范围可能不对称，占位和相邻排位都按实际的左右缘算。
+// 画面高度除了装下模型本身，还要让它脚前的名牌放得下：身体朝镜头伸得太远的（大钢蛇、吼鲸王等），镜头会再退远一点。
 //
 // 过大的那些（装得下它要的画面比默认高的）站的位置要离隔壁远一些：差多少画面半宽，就留多宽，再按让路的差补一点
 // —— 镜头正好在这段空地里把画面缓到 / 缓回去（见 track.ts 的文件头）。
@@ -10,7 +11,15 @@
 // 超极巨化那一批的模型在数据里按十分之一存着、摆出来放大十倍，所以它们有一份自己的"标准画面"：那一批绝大多数都
 // 在这一个距离下显示，只有比它还大的个别几只才再退远。前后位置也一样按这一批的标准，整批站齐。
 
+import { LABEL_CLEAR, LABEL_FRONT_SHARE, LABEL_MAX_HEIGHT_FRACTION, LABEL_NEAR, LABEL_VIEW_FIT } from './labelMetrics'
 import type { ModelExtent } from './modelSource'
+
+/** 镜头的竖直视角（度） */
+export const FOV = 30
+/** 画面每高 1 米，镜头离队伍的连线多远 */
+export const VIEW_DISTANCE = 1 / (2 * Math.tan((FOV * Math.PI) / 360))
+/** 画面的下缘在地面以下，占画面高度的比例：脚下留一条地面 */
+export const BELOW_FLOOR = 0.12
 
 /** 默认的画面高度，米：图鉴身高居中的宝可梦（1.3 米上下）占五分之一 */
 export const DEFAULT_HEIGHT = 6.5
@@ -65,7 +74,7 @@ export interface ModelFrame {
   maxX: number
   /** 它那一批的标准画面高度，米（超极巨化的是十倍的）：比这矮的也按这算，镜头不会为它推近 */
   base: number
-  /** 装得下它要的画面高度，米：比这一批的标准画面矮的也按标准算，镜头不为它推近 */
+  /** 装得下它、也让它脚前的名牌放得下要的画面高度，米：比这一批的标准画面矮的也按标准算，镜头不为它推近 */
   height: number
   /** 它在队伍坐标系里的前后位置（朝镜头挪多少）：同一批是同一个数，镜头在它们之间不用前后挪 */
   push: number
@@ -86,8 +95,13 @@ export function modelFrame(extent: ModelExtent, aspect: number, floorDepth: numb
   const maxX = extent.max[0]
   const spanX = maxX - minX
   const top = Math.max(extent.max[1], 0.1)
-  // 高的决定画面多高；又宽又扁的还要放得下它的宽度
-  const height = Math.max(base, clamp(top / FILL, MIN_HEIGHT, MAX_HEIGHT), spanX / (FILL * aspect))
+  // 高的决定画面多高；又宽又扁的还要放得下它的宽度；伸向镜头太远的，还要给脚前的名牌退远一点让出地面
+  const height = Math.max(
+    base,
+    clamp(top / FILL, MIN_HEIGHT, MAX_HEIGHT),
+    spanX / (FILL * aspect),
+    minViewForLabel(extent.max[2]),
+  )
   // 背后伸得最远的：这一批的标准，或者它自己（更出格的才多挪）
   const back = Math.max(base * BACK_REACH, -extent.min[2])
   return {
@@ -99,6 +113,20 @@ export function modelFrame(extent: ModelExtent, aspect: number, floorDepth: numb
     lift: Math.max(0, -extent.min[1]),
     gap: clamp(spanX * 0.15, 0.125, 0.75),
   }
+}
+
+/**
+ * 脚前的名牌要放得下时，画面至少要多高（米）。名牌近边在根前 `LABEL_NEAR × 画面高`，模型伸向镜头的部分按
+ * `LABEL_FRONT_SHARE` 让出来，剩下的地面 `room = (LABEL_NEAR - LABEL_CLEAR) × 画面高 - front`。名牌的世界高度和
+ * 透视拉长的深度都正比于画面高，所以「放得下至少 LABEL_VIEW_FIT 倍」就化成对画面高的一个下限。
+ */
+function minViewForLabel(maxZ: number): number {
+  const front = Math.max(maxZ, 0) * LABEL_FRONT_SHARE
+  // 最占地方的三行名牌在世界里的高度 / 画面高（见 floorLabel 的 metre；2·tan(fov/2) 正好是 VIEW_DISTANCE 的倒数）
+  const heightPerView = LABEL_MAX_HEIGHT_FRACTION * (1 - LABEL_NEAR / VIEW_DISTANCE)
+  // FloorLabel.place 里透视拉长的 depth / 画面高
+  const depthPerView = ((VIEW_DISTANCE - LABEL_NEAR) * heightPerView) / (0.5 - BELOW_FLOOR - heightPerView / 2)
+  return front / (LABEL_NEAR - LABEL_CLEAR - LABEL_VIEW_FIT * depthPerView)
 }
 
 /**

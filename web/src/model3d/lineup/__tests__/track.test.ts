@@ -249,7 +249,7 @@ test('排位：中间的空地按两只的相机差留，连续几只大的之�
   near(rootBeside(beside(0, 2 * DEFAULT_HEIGHT), frame(1), -1, ASPECT), -10)
 })
 
-test('量出来的一只：画面多高装得下它，又宽又扁的按宽度定，矮的按标准画面', () => {
+test('量出来的一只：画面多高装得下它，又宽又扁的按宽度定，矮的按标准画面，深模型给名牌留地面', () => {
   const big = modelFrame({ min: [-1, 0, -2], max: [1, 10, 2] }, ASPECT, 2.9)
   near(big.height, 10 / 0.72)
   near(big.base, DEFAULT_HEIGHT)
@@ -269,6 +269,13 @@ test('量出来的一只：画面多高装得下它，又宽又扁的按宽度�
   near(lopsided.minX, -0.5)
   near(lopsided.maxX, 1.5)
   near(lopsided.gap, 0.3)
+  // 像大钢蛇：身体伸向镜头 5.85 米。只按高度/宽度算只要约 6.8 米高，但脚前的名牌放不下；镜头要退到约 12.53 米
+  const deep = modelFrame({ min: [-2.568, 0, -2.005], max: [2.028, 4.897, 5.85] }, ASPECT, 2.9)
+  near(deep.height, 12.526292, 1e-5)
+  assert.ok(deep.height > 4.897 / 0.72)
+  // 同样的大小、但不朝镜头伸出来的：不用为名牌多退
+  const upright = modelFrame({ min: [-2.568, 0, -2.005], max: [2.028, 4.897, 0] }, ASPECT, 2.9)
+  near(upright.height, 4.897 / 0.72)
 })
 
 test('同一批的前后位置：一样深、也一起站齐，镜头在它们之间不用前后挪', () => {

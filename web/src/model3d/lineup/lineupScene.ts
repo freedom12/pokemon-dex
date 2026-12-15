@@ -23,6 +23,7 @@ import { DEFAULT_LIGHTING, type SceneLight } from '../renderer/sceneLight'
 import { EnhancedRender } from '../enhance/enhancedRender'
 import { Dolly } from './dolly'
 import { FloorLabel } from './floorLabel'
+import { BELOW_FLOOR, FOV, VIEW_DISTANCE } from './frame'
 import { COVE_RADIUS, GridRoom, ROOM_COLOURS } from './gridRoom'
 import { ModelSource } from './modelSource'
 import { RoarClock } from './roarClock'
@@ -42,15 +43,9 @@ export interface LineupSceneOptions {
   baseUrl?: string
 }
 
-/** 镜头的竖直视角 */
-const FOV = 30
-/** 画面每高 1 米，镜头离队伍的连线多远 */
-const VIEW_DISTANCE = 1 / (2 * Math.tan(THREE.MathUtils.degToRad(FOV / 2)))
 /** 墙面在模型原点的连线之后多远；再往回一段是弧形转角，模型的背后要留在转角前的平地上 */
 const WALL_DISTANCE = 4
 const FLOOR_DEPTH = WALL_DISTANCE - COVE_RADIUS - 0.1
-/** 画面的下缘在地面以下，占画面高度的比例：脚下留一条地面 */
-const BELOW_FLOOR = 0.12
 /** 镜头离队伍坐标的原点超过这么远，就把原点挪过来 */
 const REBASE_AT = 200
 
